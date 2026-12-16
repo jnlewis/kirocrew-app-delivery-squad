@@ -1000,3 +1000,22 @@ def test_repos_endpoint_separates_no_gh_from_a_failed_list(ctx, monkeypatch):
     monkeypatch.setattr(lines_mod, "list_repos", broken)
     out = run(r.repos({}))
     assert out["github"]["login"] == "alice" and out["list_error"] == "HTTP 502"
+
+
+def test_repo_list_includes_org_and_collaborator_repos_and_skips_archived(monkeypatch):
+    calls = []
+    out = "\n".join(json.dumps(r) for r in [
+        {"full_name": "me/old", "private": False, "description": None, "updated_at": "2026-01-01T00:00:00Z", "has_issues": True, "archived": False},
+        {"full_name": "acme/web", "private": True, "description": "Org app", "updated_at": "2026-12-01T00:00:00Z", "has_issues": True, "archived": False},
+        {"full_name": "acme/legacy", "private": True, "description": "", "updated_at": "2026-12-02T00:00:00Z", "has_issues": True, "archived": True},
+    ])
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+    monkeypatch.setattr(lines_mod, "_gh", lambda: "/usr/bin/gh")
+    monkeypatch.setattr(lines_mod.subprocess, "run", fake_run)
+    repos = lines_mod.list_repos()
+    assert [r["repo"] for r in repos] == ["acme/web", "me/old"]  # newest first, archived left out
+    assert "affiliation=owner,collaborator,organization_member" in calls[0][-1] and "--paginate" in calls[0]

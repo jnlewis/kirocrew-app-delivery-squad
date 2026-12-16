@@ -337,15 +337,30 @@ def gh_status() -> dict[str, Any]:
     return {"state": "ok", "login": login[:80]}
 
 
+REPO_LIST_LIMIT = 500
+_REPO_FIELDS = '.[] | {full_name, private, description, updated_at, has_issues, archived}'
+
+
 def list_repos() -> list[dict[str, Any]]:
-    rows = _gh_json(["repo", "list", "--limit", "200",
-                     "--json", "nameWithOwner,isPrivate,description,updatedAt,hasIssuesEnabled"]) or []
-    rows.sort(key=lambda r: r.get("updatedAt") or "", reverse=True)
+    """Every repository the signed-in account can work in: its own, ones it collaborates
+    on, and those of organisations it belongs to. Archived repositories are left out."""
+    try:
+        proc = subprocess.run(
+            [_gh(), "api", "--paginate", "--jq", _REPO_FIELDS,
+             "user/repos?affiliation=owner,collaborator,organization_member&sort=updated&per_page=100"],
+            capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired as exc:
+        raise GitHubError("gh timed out") from exc
+    if proc.returncode != 0:
+        raise GitHubError((proc.stderr or "gh failed").strip()[:300])
+    rows = [json.loads(line) for line in (proc.stdout or "").splitlines() if line.strip()]
+    rows = [r for r in rows if isinstance(r, dict) and r.get("full_name") and not r.get("archived")]
+    rows.sort(key=lambda r: r.get("updated_at") or "", reverse=True)
     return [
-        {"repo": r["nameWithOwner"], "private": bool(r.get("isPrivate")),
+        {"repo": r["full_name"], "private": bool(r.get("private")),
          "description": (r.get("description") or "")[:200],
-         "issues": bool(r.get("hasIssuesEnabled", True))}
-        for r in rows if isinstance(r, dict) and r.get("nameWithOwner")
+         "issues": bool(r.get("has_issues", True))}
+        for r in rows[:REPO_LIST_LIMIT]
     ]
 
 
