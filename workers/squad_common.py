@@ -308,22 +308,22 @@ BOT_TAG = "[Delivery Squad bot]"
 
 
 def bot_header(persona: str) -> str:
-    """The visible first line of every squad comment, after its marker."""
+    """The visible start of every squad comment, after its marker; the message follows on the same line."""
     return f"**{BOT_TAG} {persona}:**"
 
 
 def post_comment(repo: str, n: int, marker: str, persona: str, text: str) -> None:
     """Post a short status comment from the script itself (no model turn)."""
     gh("-X", "POST", f"repos/{repo}/issues/{n}/comments",
-       data={"body": f"<!-- kc-agent:{marker} -->\n{bot_header(persona)}\n{text}"})
+       data={"body": f"<!-- kc-agent:{marker} -->\n{bot_header(persona)} {text}"})
 
 
 def voice(cfg: Cfg) -> str:
     """How every Delivery Squad comment reads: a short note from a bot teammate."""
     return f"""How to write every comment (issue, PR or inline):
-- After the marker line, the first visible line is exactly `{bot_header(cfg.persona)}` on
-  its own, then a new line, then the message. Write it like a short note from a helpful
-  teammate: plain first-person sentences, everyday words.
+- After the marker line, the visible text starts with exactly `{bot_header(cfg.persona)}`
+  followed by a space and the message on the same line. Write it like a short note from a
+  helpful teammate: plain first-person sentences, everyday words.
 - Formatting only where it helps the reader: a short numbered or bulleted list for
   several separate points, `inline code` for commands, file names and SHAs, and bold
   for at most one or two key words. No headings, tables, emoji, horizontal rules or
@@ -333,9 +333,8 @@ def voice(cfg: Cfg) -> str:
 - When you answer someone, thank or address them by @login once, like "Thanks, @alice!".
 - No filler or sign-offs ("Great question", "Hope this helps", "Let me know if...").
 Example of the voice:
-  {bot_header(cfg.persona)}
-  Thanks, @alice! I can do this, with one change: the export will be **CSV only**, since
-  PDF needs a library we don't use yet.
+  {bot_header(cfg.persona)} Thanks, @alice! I can do this, with one change: the export
+  will be **CSV only**, since PDF needs a library we don't use yet.
   1. Is CSV enough for now?
   2. Should it include archived items?"""
 

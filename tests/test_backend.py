@@ -574,7 +574,7 @@ def test_every_prompt_asks_for_a_plain_short_bot_voice():
         "mention": (dev.squad.mention_prompt(d, "developer", "me/tracker", 1, comment), "Developer"),
     }
     for name, (text, persona) in prompts.items():
-        assert f"`**[Delivery Squad bot] {persona}:**` on\n  its own, then a new line" in text, name
+        assert f"`**[Delivery Squad bot] {persona}:**`\n  followed by a space and the message on the same line" in text, name
         assert "No headings, tables, emoji" in text and "under about 150 words" in text, name
         assert "✅" not in text and "[bot] " not in text, name
     assert "@alice" in prompts["mention"][0]
@@ -697,7 +697,7 @@ def test_branch_protection_block_is_explained_and_not_overridden(monkeypatch):
     assert not any(w[0] == "PUT" for w in fake.writes)  # no merge attempt, no admin override
     assert ("POST", "repos/me/api/issues/21/labels", {"labels": ["agent: needs-human"]}) in fake.writes
     text = comments[0]
-    assert text.startswith("<!-- kc-agent:merge-blocked -->\n**[Delivery Squad bot] Agent X (Reviewer):**\n")
+    assert text.startswith("<!-- kc-agent:merge-blocked -->\n**[Delivery Squad bot] Agent X (Reviewer):** I approved this")
     assert "can't merge it automatically because the branch protection rules on main require " \
            "1 approving review and the build check to pass" in text
     assert "doesn't count as a GitHub review" in text and text.count("**") == 2  # only the bold header
@@ -953,7 +953,7 @@ def test_reviewer_announces_the_review_right_after_labelling(monkeypatch):
     paths = [w[1] for w in fake.writes]
     assert paths.index("repos/me/api/issues/60/comments") == paths.index("repos/me/api/issues/60/labels") + 1
     body = _bodies(fake, "repos/me/api/issues/60/comments")[0]
-    assert body == ("<!-- kc-agent:reviewing -->\n**[Delivery Squad bot] Agent X (Reviewer):**\n"
+    assert body == ("<!-- kc-agent:reviewing -->\n**[Delivery Squad bot] Agent X (Reviewer):** "
                     "I'm reviewing this pull request now.")
 
 

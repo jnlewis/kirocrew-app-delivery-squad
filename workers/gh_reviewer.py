@@ -203,7 +203,7 @@ def blocked_reason(repo: str, base: str, state: str) -> str:
 def hand_to_human(cfg: Cfg, repo: str, p: int, labels: set[str], text: str) -> None:
     squad.set_label(cfg, repo, p, labels, squad.P_HUMAN, squad.PR_STATES)
     squad.gh("-X", "POST", f"repos/{repo}/issues/{p}/comments", data={"body": (
-        f"<!-- kc-agent:merge-blocked -->\n{squad.bot_header(cfg.persona)}\n{text}"
+        f"<!-- kc-agent:merge-blocked -->\n{squad.bot_header(cfg.persona)} {text}"
     )})
 
 
