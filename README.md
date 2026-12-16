@@ -9,14 +9,9 @@ You need [Kiro Crew](https://github.com/kirodotdev/KiroCrew) 0.14.0 or later and
 [GitHub CLI](https://cli.github.com/), signed in with `gh auth login`.
 
 ```bash
-kirocrew app install https://github.com/jnlewis/kirocrew-app-delivery-squad.git --ref v1.3.1
+kirocrew app install https://github.com/jnlewis/kirocrew-app-delivery-squad.git
 kirocrew app enable delivery-squad
 ```
-
-Reload the dashboard: **Delivery Squad** appears in the sidebar. No restart is needed.
-
-To update later, run `kirocrew app update delivery-squad`; for a tagged install it
-prints how to move to a newer tag.
 
 ## What it does
 
