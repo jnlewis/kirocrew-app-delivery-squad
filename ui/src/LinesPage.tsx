@@ -1,0 +1,399 @@
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+import { Check, ChevronRight, CircleDot, Clock, FolderGit2, Pencil, Play, Plus, RefreshCw, Square, Trash2, X } from 'lucide-react'
+import { Badge, Btn, Card, ContentSkeleton, EmptyState, ErrorNotice, Input } from '@kirocrew/app-sdk/ui'
+import SquadIcon from './SquadIcon'
+import Wizard from './Wizard'
+import { FLOW } from './personas'
+import { css } from './styles'
+import {
+  squadApi,
+  type Line,
+  type LineTasks,
+  type LineFields,
+  type LineStatus,
+  type ModelOption,
+  type RepoOption,
+  type State,
+} from './api'
+
+const POLL_MS = 15_000
+const DUE_POLL_MS = 4_000
+const TASKS_POLL_MS = 60_000
+
+const LINE_STATUS: Record<LineStatus, { label: string; variant: 'ok' | 'warn' | 'muted' }> = {
+  running: { label: 'Running', variant: 'ok' },
+  auto_paused: { label: 'Auto-paused', variant: 'warn' },
+  stopped: { label: 'Stopped', variant: 'muted' },
+}
+
+function formatCountdown(ms: number): string {
+  const total = Math.max(0, Math.ceil(ms / 1000))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`
+}
+
+function formatTime(iso: string | null): string {
+  if (!iso) return 'never'
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+type View = { kind: 'list' } | { kind: 'create' } | { kind: 'edit'; id: string }
+
+export default function LinesPage() {
+  const [state, setState] = useState<State | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [skew, setSkew] = useState(0)
+  const [now, setNow] = useState(() => Date.now())
+  const [view, setView] = useState<View>({ kind: 'list' })
+  const [busy, setBusy] = useState<string | null>(null)
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
+  const [repos, setRepos] = useState<RepoOption[]>([])
+  const [reposError, setReposError] = useState<string | null>(null)
+  const [reposLoading, setReposLoading] = useState(false)
+  const [models, setModels] = useState<ModelOption[]>([])
+  const [tasks, setTasks] = useState<Record<string, LineTasks>>({})
+  const [tasksLoading, setTasksLoading] = useState(false)
+
+  const apply = useCallback((next: State) => {
+    setState(next)
+    setSkew(new Date(next.server_time).getTime() - Date.now())
+  }, [])
+
+  const refresh = useCallback(async () => {
+    try {
+      apply(await squadApi.state())
+      setError(null)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }, [apply])
+
+  const loadRepos = useCallback(async () => {
+    setReposLoading(true)
+    try {
+      setRepos((await squadApi.repos()).repos)
+      setReposError(null)
+    } catch (e) {
+      setReposError((e as Error).message)
+    } finally {
+      setReposLoading(false)
+    }
+  }, [])
+
+  const loadTasks = useCallback(async (force = false) => {
+    setTasksLoading(true)
+    try {
+      setTasks((await squadApi.tasks(force)).tasks)
+    } catch {
+      // Counts are best-effort; each card shows "—" when they are missing.
+    } finally {
+      setTasksLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (view.kind !== 'list') return undefined
+    void loadTasks()
+    const id = window.setInterval(() => void loadTasks(), TASKS_POLL_MS)
+    return () => window.clearInterval(id)
+  }, [loadTasks, view.kind])
+
+  useEffect(() => {
+    void refresh()
+    void loadRepos()
+    void squadApi.models().then((r) => setModels(r.models), () => setModels([]))
+  }, [refresh, loadRepos])
+
+  useEffect(() => {
+    const tick = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(tick)
+  }, [])
+
+  const due = useMemo(() => !!state?.lines.some((l) => {
+    const s = l.schedule
+    return s.status === 'running' && s.next_run_at !== null && new Date(s.next_run_at).getTime() - (now + skew) <= 0
+  }), [state, now, skew])
+
+  useEffect(() => {
+    if (view.kind !== 'list') return undefined
+    const id = window.setInterval(() => void refresh(), due ? DUE_POLL_MS : POLL_MS)
+    return () => window.clearInterval(id)
+  }, [refresh, due, view.kind])
+
+  async function act(label: string, fn: () => Promise<State>) {
+    setBusy(label)
+    try {
+      apply(await fn())
+      setError(null)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(null)
+      setConfirmDelete(null)
+    }
+  }
+
+  if (!state) {
+    return (
+      <div className="dsq-page">
+        <style>{css}</style>
+        {error ? <ErrorNotice title="Delivery Squad could not load" message={error} /> : <ContentSkeleton rows={6} />}
+      </div>
+    )
+  }
+
+  const editing = view.kind === 'edit' ? state.lines.find((l) => l.id === view.id) ?? null : null
+
+  if (view.kind !== 'list') {
+    return (
+      <div className="dsq-page">
+        <style>{css}</style>
+        <Wizard
+          key={view.kind === 'edit' ? view.id : 'new'}
+          editing={editing}
+          allLines={state.lines}
+          defaults={state.defaults}
+          repos={repos}
+          reposLoading={reposLoading}
+          reposError={reposError}
+          onReloadRepos={() => void loadRepos()}
+          models={models}
+          onCancel={() => setView({ kind: 'list' })}
+          onSave={async (fields: LineFields) => {
+            const next = editing ? await squadApi.update(editing.id, fields) : await squadApi.create(fields)
+            apply(next)
+            setView({ kind: 'list' })
+          }}
+        />
+      </div>
+    )
+  }
+
+  return (
+    <div className="dsq-page">
+      <style>{css}</style>
+      <header className="dsq-head">
+        <div className="dsq-mark"><SquadIcon size={34} /></div>
+        <div className="dsq-head-text">
+          <h1>Delivery Squad</h1>
+        </div>
+        {state.lines.length > 0 && (
+          <Btn primary onClick={() => setView({ kind: 'create' })}><Plus size={14} /> New squad</Btn>
+        )}
+      </header>
+
+      {error && <ErrorNotice message={error} variant="inline" />}
+      {state.schedule_error === 'cron_permission_required' && (
+        <ErrorNotice title="Cron access not approved" message="Approve Delivery Squad's pending permissions on its app details page, then reload this page." />
+      )}
+
+      {state.lines.length === 0 ? (
+        <EmptyState
+          icon={<SquadIcon size={32} />}
+          title="No squads yet"
+          subtitle="Create one to connect your code repositories and an issue tracker to an analyst, a developer and a reviewer."
+          action={<Btn primary onClick={() => setView({ kind: 'create' })}><Plus size={14} /> Create squad</Btn>}
+        />
+      ) : (
+        <div className="dsq-lines">
+          {state.lines.map((line) => (
+            <LineCard
+              key={line.id}
+              line={line}
+              now={now + skew}
+              busy={busy}
+              models={models}
+              tasks={tasks[line.id]}
+              tasksLoading={tasksLoading}
+              onRefreshTasks={() => void loadTasks(true)}
+              onRename={async (name) => { apply(await squadApi.rename(line.id, name)); setError(null) }}
+              confirmingDelete={confirmDelete === line.id}
+              onStart={() => void act(`start-${line.id}`, () => squadApi.start(line.id))}
+              onStop={() => void act(`stop-${line.id}`, () => squadApi.stop(line.id))}
+              onEdit={() => setView({ kind: 'edit', id: line.id })}
+              onDelete={() => (confirmDelete === line.id
+                ? void act(`delete-${line.id}`, () => squadApi.remove(line.id))
+                : setConfirmDelete(line.id))}
+              onCancelDelete={() => setConfirmDelete(null)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks, onRename, confirmingDelete, onStart, onStop, onEdit, onDelete, onCancelDelete }: {
+  line: Line
+  now: number
+  busy: string | null
+  models: ModelOption[]
+  tasks: LineTasks | undefined
+  tasksLoading: boolean
+  onRefreshTasks: () => void
+  onRename: (name: string) => Promise<void>
+  confirmingDelete: boolean
+  onStart: () => void
+  onStop: () => void
+  onEdit: () => void
+  onDelete: () => void
+  onCancelDelete: () => void
+}) {
+  const status = LINE_STATUS[line.status]
+  const anyRunning = line.status === 'running'
+  const sched = line.schedule
+  const nextMs = sched.next_run_at ? new Date(sched.next_run_at).getTime() - now : null
+  return (
+    <Card className="dsq-card dsq-line">
+      <div className="dsq-line-head">
+        <div className="dsq-line-title">
+          <LineName name={line.name} onRename={onRename} disabled={!!busy} />
+          <Badge variant={status.variant}>{status.label}</Badge>
+        </div>
+        <div className="dsq-actions">
+          {anyRunning ? (
+            <Btn disabled={!!busy} busy={busy === `stop-${line.id}`} onClick={onStop}><Square size={13} /> Stop</Btn>
+          ) : (
+            <Btn primary disabled={!!busy} busy={busy === `start-${line.id}`} onClick={onStart}><Play size={13} /> Start</Btn>
+          )}
+          <Btn disabled={!!busy} onClick={onEdit} aria-label={`Edit ${line.name}`}><Pencil size={13} /> Edit</Btn>
+          {confirmingDelete ? (
+            <>
+              <Btn danger busy={busy === `delete-${line.id}`} onClick={onDelete}><Trash2 size={13} /> Confirm delete</Btn>
+              <Btn onClick={onCancelDelete}>Keep</Btn>
+            </>
+          ) : (
+            <Btn
+              disabled={!!busy || anyRunning}
+              title={anyRunning ? 'Stop the squad before deleting it' : 'Delete this squad and its schedule'}
+              onClick={onDelete}
+              aria-label={`Delete ${line.name}`}
+            ><Trash2 size={13} /></Btn>
+          )}
+        </div>
+      </div>
+
+      <dl className="dsq-line-meta">
+        <dt><CircleDot size={13} /> Tasks from</dt>
+        <dd><code>{line.issue_repo}</code> issues{line.require_label && <> labelled <code>Delivery Squad</code></>}</dd>
+        <dt><FolderGit2 size={13} /> Code</dt>
+        <dd className="dsq-chips">{line.code_repos.map((r) => <code key={r}>{r}</code>)}</dd>
+        <dt><Clock size={13} /> Next check</dt>
+        <dd className="dsq-next">
+          {sched.status === 'auto_paused'
+            ? <span className="dsq-warn">auto-paused after repeated failures</span>
+            : anyRunning && nextMs !== null
+              ? <strong>{nextMs > 0 ? `in ${formatCountdown(nextMs)}` : 'running now…'}</strong>
+              : <span>not scheduled</span>}
+          <span className="dsq-hint"> · every {line.interval_secs}s · last check {formatTime(sched.last_run_at)}{sched.last_status ? ` (${sched.last_status})` : ''}</span>
+        </dd>
+        {sched.last_error && <><dt /><dd className="dsq-err">{sched.last_error}</dd></>}
+      </dl>
+
+      <div className="dsq-flow-head">
+        <span className="dsq-hint">Members{tasks?.checked_at ? ` · tasks as of ${formatTime(tasks.checked_at)}` : ''}</span>
+        <button type="button" className="dsq-link-btn" onClick={onRefreshTasks} disabled={tasksLoading} aria-label="Refresh task counts">
+          <RefreshCw size={12} className={tasksLoading ? 'dsq-spin' : ''} /> Refresh
+        </button>
+      </div>
+      <ol className="dsq-flow-row" aria-label="Members">
+        {FLOW.map((p, i) => {
+          const arrow = i > 0 && <li className="dsq-flow-arrow" aria-hidden><ChevronRight size={16} /></li>
+          if (!p.role) {
+            return (
+              <Fragment key={p.key}>
+                {arrow}
+                <li className="dsq-eng dsq-flow-chip is-future" aria-disabled>
+                  <div className="dsq-eng-title">{p.icon} {p.title}</div>
+                  <div className="dsq-hint">Coming later</div>
+                </li>
+              </Fragment>
+            )
+          }
+          const eng = line[p.role]
+          const model = eng.model ? (models.find((m) => m.id === eng.model)?.name ?? eng.model) : 'Default model'
+          const count = tasks?.counts?.[p.role]
+          const waitingLabel = p.role === 'developer' ? 'awaiting approval' : 'needs a human'
+          return (
+            <Fragment key={p.key}>
+              {arrow}
+              <li className={`dsq-eng dsq-flow-chip${anyRunning ? ' is-running' : ''}`}>
+                <div className="dsq-eng-title">{p.icon} {p.title}</div>
+                <div className="dsq-hint" title={model}>{model}</div>
+                <div className="dsq-task-count" title={tasks?.error ?? undefined}>
+                  <strong>{count ? count.active : '—'}</strong>
+                  <span>active {count && count.active === 1 ? 'task' : 'tasks'}</span>
+                </div>
+                {count && count.waiting > 0 && <div className="dsq-hint dsq-warn">{count.waiting} {waitingLabel}</div>}
+                {tasks?.error && <div className="dsq-hint dsq-warn">Could not read GitHub</div>}
+              </li>
+            </Fragment>
+          )
+        })}
+      </ol>
+    </Card>
+  )
+}
+
+function LineName({ name, onRename, disabled }: { name: string; onRename: (name: string) => Promise<void>; disabled: boolean }) {
+  const [editing, setEditing] = useState(false)
+  const [value, setValue] = useState(name)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  function begin() {
+    setValue(name)
+    setError(null)
+    setEditing(true)
+  }
+
+  async function save() {
+    const next = value.trim()
+    if (!next || next === name) {
+      setEditing(false)
+      return
+    }
+    setSaving(true)
+    try {
+      await onRename(next)
+      setEditing(false)
+      setError(null)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (!editing) {
+    return (
+      <span className="dsq-line-name">
+        <h2>{name}</h2>
+        <button type="button" className="dsq-icon-btn" onClick={begin} disabled={disabled} aria-label={`Rename ${name}`} title="Rename">
+          <Pencil size={13} />
+        </button>
+      </span>
+    )
+  }
+  return (
+    <span className="dsq-line-name is-editing">
+      <Input
+        autoFocus
+        value={value}
+        maxLength={60}
+        aria-label="Squad name"
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') { e.preventDefault(); void save() }
+          if (e.key === 'Escape') { e.preventDefault(); setEditing(false) }
+        }}
+      />
+      <Btn primary busy={saving} disabled={!value.trim()} onClick={() => void save()} aria-label="Save name"><Check size={13} /></Btn>
+      <Btn disabled={saving} onClick={() => setEditing(false)} aria-label="Cancel rename"><X size={13} /></Btn>
+      {error && <span className="dsq-err">{error}</span>}
+    </span>
+  )
+}

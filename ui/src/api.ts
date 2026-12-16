@@ -1,0 +1,126 @@
+import type { AppApi } from '@kirocrew/app-sdk'
+
+const BASE = '/api/apps/delivery-squad'
+
+export type Role = 'analyst' | 'developer' | 'reviewer'
+export const ROLES: Role[] = ['analyst', 'developer', 'reviewer']
+export type LineStatus = 'stopped' | 'running' | 'auto_paused'
+
+export interface Engineer {
+  name: string
+  model: string
+  approvers: string[]
+  agent: string
+  steering: string
+  guardrails: string[]
+  max_builds?: number
+  max_rounds?: number
+}
+
+export interface Schedule {
+  status: LineStatus
+  job_id: string | null
+  next_run_at: string | null
+  last_run_at: string | null
+  last_status: string | null
+  last_error: string | null
+}
+
+export interface LineFields {
+  name: string
+  code_repos: string[]
+  issue_repo: string
+  interval_secs: number
+  /** Blank on create means ~/delivery-squad/<squad id>. */
+  workspace: string
+  /** Only act on issues and PRs labelled "Delivery Squad". */
+  require_label: boolean
+  auto_build: boolean
+  auto_merge: boolean
+  analyst: Engineer
+  developer: Engineer
+  reviewer: Engineer
+}
+
+export interface Line extends LineFields {
+  id: string
+  running: boolean
+  clone_layout: 'owner' | 'name'
+  created_at: string
+  updated_at: string
+  schedule: Schedule
+  status: LineStatus
+}
+
+export interface State {
+  lines: Line[]
+  schedule_error: string | null
+  defaults: Record<Role, Engineer> & { interval_secs: number; workspace_root: string }
+  server_time: string
+  created?: string
+}
+
+export interface RepoOption {
+  repo: string
+  private: boolean
+  description: string
+  issues: boolean
+}
+
+export interface ModelOption {
+  id: string
+  name: string
+  description: string
+  rate: number | null
+}
+
+export interface TaskCount {
+  active: number
+  waiting: number
+}
+
+export interface LineTasks {
+  counts: Record<Role, TaskCount> | null
+  checked_at: string | null
+  error: string | null
+}
+
+export class ApiError extends Error {}
+
+let api: AppApi | null = null
+export function bindApi(value: AppApi): void {
+  api = value
+}
+
+async function post<T>(path: string, body: unknown = {}): Promise<T> {
+  if (!api) throw new ApiError('host API is not ready')
+  try {
+    return await api.post<T>(`${BASE}/${path}`, body)
+  } catch (error) {
+    const e = error as { status?: number; body?: string; message?: string }
+    if (typeof e?.body === 'string') {
+      let message = `Request failed (HTTP ${e.status})`
+      try {
+        const parsed = JSON.parse(e.body) as { error?: string }
+        if (parsed.error) message = parsed.error
+      } catch {
+        // keep the HTTP status message
+      }
+      throw new ApiError(message)
+    }
+    throw new ApiError(e?.message ?? String(error))
+  }
+}
+
+export const squadApi = {
+  state: () => post<State>('state'),
+  repos: () => post<{ repos: RepoOption[] }>('repos'),
+  models: () => post<{ models: ModelOption[] }>('models'),
+  create: (line: LineFields) => post<State>('create', { line }),
+  update: (id: string, line: LineFields) => post<State>('edit', { id, line }),
+  rename: (id: string, name: string) => post<State>('rename', { id, name }),
+  tasks: (refresh = false) => post<{ tasks: Record<string, LineTasks> }>('tasks', { refresh }),
+  remove: (id: string) => post<State>('delete', { id }),
+  start: (id: string) => post<State>('start', { id }),
+  stop: (id: string) => post<State>('stop', { id }),
+}

@@ -1,0 +1,491 @@
+import { Fragment, useMemo, useState } from 'react'
+import { ArrowDown, AtSign, Check, ChevronLeft, ChevronRight, ListChecks, X } from 'lucide-react'
+import { Badge, Btn, ErrorNotice, Input } from '@kirocrew/app-sdk/ui'
+import RepoPicker from './RepoPicker'
+import { ACTIVE, META, WIZARD_FLOW, type Connector, type GateKey, type GateMeta, type PersonaMeta } from './personas'
+import { ROLES, type Engineer, type Line, type LineFields, type ModelOption, type RepoOption, type Role } from './api'
+
+const SQUAD_LABEL = 'Delivery Squad'
+const STEPS = ['Code repository', 'Issue tracker', 'Members', 'Steering & guardrails', 'Save'] as const
+const STEERING_HINT: Record<Role, string> = {
+  analyst: 'e.g. Our users are café staff on tablets. Write stories from the customer and barista point of view.',
+  developer: 'e.g. This is a Next.js app using pnpm. Put API handlers in app/api. Run pnpm test before opening a PR.',
+  reviewer: 'e.g. Focus on security and accessibility. Our style guide is docs/STYLE.md.',
+}
+const GUARDRAIL_HINT: Record<Role, string> = {
+  analyst: 'e.g. Every story needs at least one acceptance criterion\nFlag anything touching payments as a gap',
+  developer: 'e.g. Do not add new dependencies without saying why\nNever edit the database migrations folder',
+  reviewer: 'e.g. Reject PRs without tests for new logic',
+}
+
+interface EngineerDraft {
+  model: string
+  approvers: string
+  agent: string
+  steering: string
+  guardrails: string
+  limit: string
+}
+
+function toDraft(role: Role, e: Engineer): EngineerDraft {
+  return {
+    model: e.model,
+    approvers: e.approvers.join(', '),
+    agent: e.agent,
+    steering: e.steering,
+    guardrails: e.guardrails.join('\n'),
+    limit: String(META[role].limit ? (e[META[role].limit!.key] ?? META[role].limit!.fallback) : ''),
+  }
+}
+
+function fromDraft(role: Role, d: EngineerDraft): Engineer {
+  return {
+    name: META[role].title,
+    model: d.model,
+    approvers: d.approvers.split(/[\s,]+/).filter(Boolean),
+    agent: d.agent.trim(),
+    steering: d.steering.trim(),
+    guardrails: d.guardrails.split('\n').map((g) => g.trim()).filter(Boolean),
+    ...(META[role].limit ? { [META[role].limit!.key]: Number.parseInt(d.limit, 10) } : {}),
+  }
+}
+
+function workspaceErrors(value: string): string[] {
+  const v = value.trim()
+  return !v || v.startsWith('/') || v.startsWith('~/') ? [] : ['Workspace folder must be an absolute path, such as ~/delivery-squad/my-squad.']
+}
+
+function intervalErrors(value: string): string[] {
+  const n = Number(value)
+  return Number.isInteger(n) && n >= 60 && n <= 86400 ? [] : ['Check interval must be 60–86400 seconds.']
+}
+
+function engineerErrors(role: Role, d: EngineerDraft): string[] {
+  const meta = META[role]
+  const out: string[] = []
+  const limit = Number(d.limit)
+  if (meta.limit && (!Number.isInteger(limit) || limit < 1 || limit > 10)) out.push(`${meta.limit.label} must be 1–10.`)
+  return out
+}
+
+interface Props {
+  editing: Line | null
+  allLines: Line[]
+  defaults: Record<Role, Engineer> & { interval_secs: number; workspace_root: string }
+  repos: RepoOption[]
+  reposLoading: boolean
+  reposError: string | null
+  onReloadRepos: () => void
+  models: ModelOption[]
+  onCancel: () => void
+  onSave: (fields: LineFields) => Promise<void>
+}
+
+export default function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, onReloadRepos, models, onCancel, onSave }: Props) {
+  const [step, setStep] = useState(0)
+  const [maxStep, setMaxStep] = useState(editing ? STEPS.length - 1 : 0)
+  const [codeRepos, setCodeRepos] = useState<string[]>(editing?.code_repos ?? [])
+  const [issueOverride, setIssueOverride] = useState<string | null>(
+    editing && editing.issue_repo !== editing.code_repos[0] ? editing.issue_repo : null,
+  )
+  const [showOtherIssue, setShowOtherIssue] = useState(issueOverride !== null && !codeRepos.includes(issueOverride ?? ''))
+  const [engineers, setEngineers] = useState<Record<Role, EngineerDraft>>(
+    () => Object.fromEntries(ROLES.map((r) => [r, toDraft(r, editing?.[r] ?? defaults[r])])) as Record<Role, EngineerDraft>,
+  )
+  const [interval, setIntervalSecs] = useState(String(editing?.interval_secs ?? defaults.interval_secs))
+  const [workspace, setWorkspace] = useState(editing?.workspace ?? '')
+  const [requireLabel, setRequireLabel] = useState(editing?.require_label ?? false)
+  const [bypass, setBypass] = useState<Record<GateKey, boolean>>({
+    auto_build: editing?.auto_build ?? false,
+    auto_merge: editing?.auto_merge ?? false,
+  })
+  const [name, setName] = useState(editing?.name ?? '')
+  const [nameTouched, setNameTouched] = useState(!!editing)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const issueRepo = showOtherIssue
+    ? (issueOverride ?? '')
+    : (issueOverride && codeRepos.includes(issueOverride) ? issueOverride : (codeRepos[0] ?? ''))
+  const lineName = nameTouched ? name : (issueRepo.split('/')[1] ?? '')
+
+  // Repositories another line already uses cannot be picked again.
+  const { takenCode, takenIssue } = useMemo(() => {
+    const code: Record<string, string> = {}
+    const issue: Record<string, string> = {}
+    for (const l of allLines) {
+      if (l.id === editing?.id) continue
+      l.code_repos.forEach((r) => { code[r.toLowerCase()] = l.name })
+      issue[l.issue_repo.toLowerCase()] = l.name
+    }
+    return { takenCode: code, takenIssue: issue }
+  }, [allLines, editing])
+
+  const stepErrors: string[][] = [
+    codeRepos.length ? [] : ['Select at least one repository.'],
+    issueRepo ? (takenIssue[issueRepo.toLowerCase()] ? [`${issueRepo} is already the issue tracker for “${takenIssue[issueRepo.toLowerCase()]}”.`] : []) : ['Select the repository to read issues from.'],
+    [...ROLES.flatMap((r) => engineerErrors(r, engineers[r])), ...intervalErrors(interval), ...workspaceErrors(workspace)],
+    [],
+    !lineName.trim()
+      ? ['Give the squad a name.']
+      : allLines.some((l) => l.id !== editing?.id && l.name.toLowerCase() === lineName.trim().replace(/\s+/g, ' ').toLowerCase())
+        ? [`Another squad is already called “${lineName.trim()}”.`]
+        : [],
+  ]
+  const blocking = stepErrors[step]
+
+  function go(next: number) {
+    setError(null)
+    setStep(next)
+    setMaxStep((m) => Math.max(m, next))
+  }
+
+  function setEng(role: Role, patch: Partial<EngineerDraft>) {
+    setEngineers((cur) => ({ ...cur, [role]: { ...cur[role], ...patch } }))
+  }
+
+  async function save() {
+    const firstBad = stepErrors.findIndex((e) => e.length)
+    if (firstBad >= 0) {
+      setStep(firstBad)
+      return
+    }
+    setSaving(true)
+    setError(null)
+    try {
+      await onSave({
+        name: lineName.trim(),
+        code_repos: codeRepos,
+        issue_repo: issueRepo,
+        interval_secs: Number.parseInt(interval, 10),
+        workspace: workspace.trim(),
+        require_label: requireLabel,
+        auto_build: bypass.auto_build,
+        auto_merge: bypass.auto_merge,
+        analyst: fromDraft('analyst', engineers.analyst),
+        developer: fromDraft('developer', engineers.developer),
+        reviewer: fromDraft('reviewer', engineers.reviewer),
+      })
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="dsq-wizard">
+      <div className="dsq-wizard-head">
+        <h2>{editing ? `Edit “${editing.name}”` : 'New squad'}</h2>
+        <Btn type="button" onClick={onCancel} aria-label="Cancel"><X size={14} /> Cancel</Btn>
+      </div>
+
+      <ol className="dsq-steps">
+        {STEPS.map((label, i) => (
+          <li key={label} aria-current={i === step ? 'step' : undefined}>
+            <button
+              type="button"
+              disabled={i > maxStep || saving}
+              className={`dsq-step${i === step ? ' is-current' : ''}${i < step || (i <= maxStep && !stepErrors[i].length && i !== step) ? ' is-done' : ''}`}
+              onClick={() => go(i)}
+            >
+              <span className="dsq-step-n">{i < step && !stepErrors[i].length ? <Check size={12} /> : i + 1}</span>
+              <span className="dsq-step-label">{label}</span>
+            </button>
+          </li>
+        ))}
+      </ol>
+
+      <div className="dsq-step-body">
+        {step === 0 && (
+          <section>
+            <h3>Where is your code?</h3>
+            <ProviderPick label="GitHub" hint="Repositories your gh login can read" />
+            <p className="dsq-hint">Select one or more repositories. Your squad branches, builds and opens pull requests here.</p>
+            <RepoPicker
+              mode="multi"
+              label="Code repositories"
+              repos={repos}
+              loading={reposLoading}
+              error={reposError}
+              onReload={onReloadRepos}
+              value={codeRepos}
+              onChange={setCodeRepos}
+              taken={takenCode}
+            />
+          </section>
+        )}
+
+        {step === 1 && (
+          <section>
+            <h3>Where should the squad pick up new tasks?</h3>
+            <ProviderPick label="GitHub Issues" hint="Open issues from one repository" />
+            <p className="dsq-hint">Pick the one repository whose issues become tasks.</p>
+            <div className="dsq-radio-list" role="radiogroup" aria-label="Issue repository">
+              {codeRepos.map((repo) => (
+                <button
+                  key={repo}
+                  type="button"
+                  role="radio"
+                  aria-checked={issueRepo === repo && !showOtherIssue}
+                  className={`dsq-repo-row${issueRepo === repo && !showOtherIssue ? ' is-on' : ''}`}
+                  onClick={() => { setShowOtherIssue(false); setIssueOverride(repo === codeRepos[0] ? null : repo) }}
+                >
+                  <span className="dsq-box is-radio">{issueRepo === repo && !showOtherIssue && <Check size={12} />}</span>
+                  <span className="dsq-mono">{repo}</span>
+                  {repo === codeRepos[0] && <span className="dsq-repo-note">primary code repository</span>}
+                </button>
+              ))}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={showOtherIssue}
+                className={`dsq-repo-row${showOtherIssue ? ' is-on' : ''}`}
+                onClick={() => { if (!showOtherIssue) setIssueOverride(null); setShowOtherIssue(true) }}
+              >
+                <span className="dsq-box is-radio">{showOtherIssue && <Check size={12} />}</span>
+                A different repository{showOtherIssue && issueOverride ? `: ${issueOverride}` : ''}
+              </button>
+            </div>
+            {showOtherIssue && (
+              <RepoPicker
+                mode="single"
+                label="Issue repository"
+                repos={repos.filter((r) => r.issues && !codeRepos.some((c) => c.toLowerCase() === r.repo.toLowerCase()))}
+                loading={reposLoading}
+                error={reposError}
+                onReload={onReloadRepos}
+                value={issueOverride ? [issueOverride] : []}
+                onChange={(v) => setIssueOverride(v[0] ?? null)}
+                taken={takenIssue}
+              />
+            )}
+          </section>
+        )}
+
+        {step === 2 && (
+          <section>
+            <h3>Members</h3>
+            <p className="dsq-hint">
+              Each issue moves through the squad from top to bottom. Each member passes work on by setting the next label on the issue, as shown between the steps.
+              All of them share one schedule and each works in its own conversation.
+            </p>
+            <label className="dsq-check dsq-label-filter">
+              <input type="checkbox" checked={requireLabel} onChange={(e) => setRequireLabel(e.target.checked)} />
+              <span>
+                <span>Squad members only act on issues or PRs with the label <code>{SQUAD_LABEL}</code></span>
+                <span className="dsq-hint">Lets you choose which issues to automate with Delivery Squad.</span>
+              </span>
+            </label>
+            <ol className="dsq-flow" aria-label="Squad flow">
+              {WIZARD_FLOW.map((item, i) => {
+                const p = item.meta
+                const card = item.kind === 'gate'
+                  ? <HumanGate meta={item.meta} bypassed={bypass[item.meta.key]} onBypass={(v) => setBypass((b) => ({ ...b, [item.meta.key]: v }))} />
+                  : item.meta.role
+                    ? <PersonaForm step={item.step} meta={item.meta} draft={engineers[item.meta.role]} models={models} onChange={(patch) => setEng(item.meta.role!, patch)} />
+                    : <FuturePersona step={item.step} meta={item.meta} />
+                return (
+                  <Fragment key={p.key}>
+                    {i > 0 && <FlowConnector connector={WIZARD_FLOW[i - 1].next} />}
+                    <li>{card}</li>
+                  </Fragment>
+                )
+              })}
+            </ol>
+            <details className="dsq-advanced dsq-line-advanced">
+              <summary>Squad settings (advanced)</summary>
+              <label className="dsq-field dsq-interval">Check GitHub for work every (seconds)
+                <Input type="number" min={60} max={86400} step={30} value={interval} onChange={(e) => setIntervalSecs(e.target.value)} />
+              </label>
+              <p className="dsq-hint">One schedule runs the whole squad: each tick, the analyst, developer and reviewer check for work in that order, so a hand-off is picked up in the same tick. Agent work continues in the background between ticks.</p>
+              <label className="dsq-field dsq-workspace">Workspace folder
+                <Input value={workspace} spellCheck={false} placeholder={`e.g. ${defaults.workspace_root}/my-squad`} onChange={(e) => setWorkspace(e.target.value)} />
+              </label>
+              <p className="dsq-hint">
+                Every member of this squad shares this folder: each code repository is cloned once, as owner__repo, and every member works in its own worktree.
+                {editing ? '' : ` Leave it blank to use ${defaults.workspace_root}/<squad id>.`}
+                {editing && workspace.trim() && workspace.trim() !== editing.workspace && ' Changing it starts fresh clones in the new folder; work in progress stays in the old one.'}
+              </p>
+            </details>
+          </section>
+        )}
+
+        {step === 3 && (
+          <section>
+            <h3>What should each squad member know?</h3>
+            <p className="dsq-hint">Steering is what each member should know about your project outside of what it can learn from the code. Guardrails are rules they must follow.</p>
+            <div className="dsq-stack">
+              {ACTIVE.map((p, i) => (
+                <div className="dsq-eng" key={p.role}>
+                  <div className="dsq-eng-title"><span className="dsq-flow-n">{i + 1}</span>{p.icon} {p.title}</div>
+                  <div className="dsq-form">
+                    <label>Steering
+                      <textarea rows={5} maxLength={4000} value={engineers[p.role].steering} placeholder={STEERING_HINT[p.role]}
+                        onChange={(e) => setEng(p.role, { steering: e.target.value })} />
+                    </label>
+                    <label>Guardrails (one per line)
+                      <textarea rows={5} value={engineers[p.role].guardrails} placeholder={GUARDRAIL_HINT[p.role]}
+                        onChange={(e) => setEng(p.role, { guardrails: e.target.value })} />
+                    </label>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {step === 4 && (
+          <section>
+            <h3>Review and save</h3>
+            <label className="dsq-field">Squad name (you can rename it later from the list)
+              <Input value={lineName} maxLength={60} onChange={(e) => { setNameTouched(true); setName(e.target.value) }} />
+            </label>
+            <dl className="dsq-summary">
+              <dt>Code</dt><dd>{codeRepos.map((r) => <code key={r}>{r}</code>)}</dd>
+              <dt>Tasks from</dt><dd><code>{issueRepo}</code> issues{requireLabel && <> labelled <code>{SQUAD_LABEL}</code></>}</dd>
+              <dt>Schedule</dt><dd>One schedule, every {interval}s</dd>
+              <dt>Workspace</dt><dd><code>{workspace.trim() || `${defaults.workspace_root}/<squad id>`}</code></dd>
+              <dt>Approval</dt><dd>{bypass.auto_build ? 'Bypassed: the developer builds without waiting' : 'A person replies /approve to each plan'}</dd>
+              <dt>Merge</dt><dd>{bypass.auto_merge ? 'Bypassed: the reviewer merges what it approves' : 'A person merges each approved PR'}</dd>
+              {ROLES.map((role) => {
+                const d = engineers[role]
+                const model = d.model ? (models.find((m) => m.id === d.model)?.name ?? d.model) : 'Default model'
+                return (
+                  <Fragment key={role}>
+                    <dt>{META[role].title}</dt>
+                    <dd>{model}{(d.steering.trim() || d.guardrails.trim()) && ' · has steering'}</dd>
+                  </Fragment>
+                )
+              })}
+            </dl>
+            <p className="dsq-hint">{editing ? 'Saving updates the schedule in place. A running squad keeps running.' : 'Saving creates the squad stopped. Press Start on it when you are ready.'}</p>
+          </section>
+        )}
+      </div>
+
+      {error && <ErrorNotice message={error} variant="inline" />}
+
+      <div className="dsq-wizard-foot">
+        <Btn type="button" disabled={step === 0 || saving} onClick={() => go(step - 1)}><ChevronLeft size={14} /> Back</Btn>
+        {blocking.length > 0 && <span className="dsq-hint dsq-warn">{blocking[0]}</span>}
+        {step < STEPS.length - 1 ? (
+          <Btn type="button" primary disabled={blocking.length > 0} onClick={() => go(step + 1)}>
+            {step === 3 && ROLES.every((r) => !engineers[r].steering.trim() && !engineers[r].guardrails.trim()) ? 'Skip' : 'Next'} <ChevronRight size={14} />
+          </Btn>
+        ) : (
+          <Btn type="button" primary busy={saving} disabled={blocking.length > 0} onClick={() => void save()}>
+            <ListChecks size={14} /> {editing ? 'Save changes' : 'Save squad'}
+          </Btn>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function ProviderPick({ label, hint }: { label: string; hint: string }) {
+  return (
+    <div className="dsq-providers" role="radiogroup" aria-label="Provider">
+      <div className="dsq-provider is-on" role="radio" aria-checked>
+        <span className="dsq-box is-radio"><Check size={12} /></span>
+        <span><strong>{label}</strong><span className="dsq-repo-desc">{hint}</span></span>
+      </div>
+      <div className="dsq-provider is-off" role="radio" aria-checked={false} aria-disabled>
+        <span className="dsq-box is-radio" />
+        <span><strong>More providers</strong><span className="dsq-repo-desc">Coming later</span></span>
+      </div>
+    </div>
+  )
+}
+
+function FlowConnector({ connector }: { connector?: Connector }) {
+  return (
+    <li className="dsq-flow-link">
+      <ArrowDown size={14} />
+      <span>{connector?.text ?? 'then'}{connector?.label && <> <code>{connector.label}</code></>}</span>
+    </li>
+  )
+}
+
+function HumanGate({ meta, bypassed, onBypass }: { meta: GateMeta; bypassed: boolean; onBypass: (value: boolean) => void }) {
+  return (
+    <div className={`dsq-eng dsq-persona dsq-gate${bypassed ? ' is-bypassed' : ''}`}>
+      <div className="dsq-persona-head">
+        <span className="dsq-gate-mark" aria-hidden>{meta.icon}</span>
+        <span className="dsq-eng-title">{meta.title}</span>
+        <Badge variant={bypassed ? 'muted' : 'warn'}>{bypassed ? 'Bypassed' : 'You'}</Badge>
+      </div>
+      <p className="dsq-hint">{bypassed ? meta.bypassedDescription : meta.description}</p>
+      <label className="dsq-check dsq-gate-check">
+        <input type="checkbox" checked={bypassed} onChange={(e) => onBypass(e.target.checked)} />
+        {meta.bypassLabel}
+      </label>
+    </div>
+  )
+}
+
+function FuturePersona({ step, meta }: { step: number; meta: PersonaMeta }) {
+  return (
+    <div className="dsq-eng dsq-persona is-future" aria-disabled>
+      <div className="dsq-persona-head">
+        <span className="dsq-flow-n">{step}</span>
+        <span className="dsq-eng-title">{meta.icon} {meta.title}</span>
+        <Badge variant="muted">Coming later</Badge>
+      </div>
+      <p className="dsq-hint">{meta.description}</p>
+    </div>
+  )
+}
+
+function PersonaForm({ step, meta, draft, models, onChange }: {
+  step: number
+  meta: PersonaMeta
+  draft: EngineerDraft
+  models: ModelOption[]
+  onChange: (patch: Partial<EngineerDraft>) => void
+}) {
+  const known = models.some((m) => m.id === draft.model)
+  return (
+    <div className="dsq-eng dsq-persona">
+      <div className="dsq-persona-head">
+        <span className="dsq-flow-n">{step}</span>
+        <span className="dsq-eng-title">{meta.icon} {meta.title}</span>
+      </div>
+      <p className="dsq-hint">{meta.description}</p>
+      {meta.mention && (
+        <div className="dsq-persona-notes">
+          {meta.mention && <span className="dsq-note"><AtSign size={13} /> Mention <code>{meta.mention.handle}</code> in {meta.mention.where} to ask it something; it replies in a comment.</span>}
+        </div>
+      )}
+      <div className="dsq-form">
+        <label>Model
+          <select className="dsq-select" value={draft.model} onChange={(e) => onChange({ model: e.target.value })}>
+            <option value="">Default model</option>
+            {!known && draft.model && <option value={draft.model}>{draft.model}</option>}
+            {models.map((m) => (
+              <option key={m.id} value={m.id} title={m.description}>
+                {m.name}{m.rate !== null ? ` · ${m.rate}x credits` : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <details className="dsq-advanced">
+        <summary>Advanced</summary>
+        <div className="dsq-form">
+          {meta.limit && (
+            <label>{meta.limit.label}
+              <Input type="number" min={1} max={10} value={draft.limit} onChange={(e) => onChange({ limit: e.target.value })} />
+            </label>
+          )}
+          <label className={meta.limit ? '' : 'dsq-wide'}>Approvers (GitHub logins; blank = issue repo owner)
+            <Input value={draft.approvers} placeholder="login1, login2" onChange={(e) => onChange({ approvers: e.target.value })} />
+          </label>
+          <label>Agent (blank = default)
+            <Input value={draft.agent} placeholder="default" onChange={(e) => onChange({ agent: e.target.value })} />
+          </label>
+        </div>
+      </details>
+    </div>
+  )
+}
