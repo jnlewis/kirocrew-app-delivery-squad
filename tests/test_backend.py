@@ -133,7 +133,7 @@ def test_message_matches_all_three_scripts():
     assert "--repo me/web" in dev.review_reply_prompt(d, "me/web", 7, 3, 1)
 
     r = rev.Cfg(json.dumps(msg["reviewer"]))
-    assert r.max_rounds == 3 and r.model == "claude-opus-5.5" and r.persona == "Reviewer"
+    assert r.max_rounds == 3 and r.model == "" and r.persona == "Reviewer"
     assert dev.Cfg(json.dumps({**msg["developer"], "name": "Atlas"})).persona == "Agent Atlas (Developer)"  # older job message
     assert "PR #3 in me/web" in rev.review_prompt(r, "me/web", 7, 3, 1)
 
@@ -1019,3 +1019,8 @@ def test_repo_list_includes_org_and_collaborator_repos_and_skips_archived(monkey
     repos = lines_mod.list_repos()
     assert [r["repo"] for r in repos] == ["acme/web", "me/old"]  # newest first, archived left out
     assert "affiliation=owner,collaborator,organization_member" in calls[0][-1] and "--paginate" in calls[0]
+
+
+def test_no_member_has_a_preset_model():
+    from backend.config import ROLES, default_engineer
+    assert {r: default_engineer(r)["model"] for r in ROLES} == {"analyst": "", "developer": "", "reviewer": ""}

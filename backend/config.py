@@ -100,7 +100,7 @@ def default_engineer(role: str) -> dict[str, Any]:
         return {**common, "name": LABELS[role], "model": ""}
     if role == "developer":
         return {**common, "name": LABELS[role], "model": "", "max_builds": 1}
-    return {**common, "name": LABELS[role], "model": "claude-opus-5.5", "max_rounds": 3}
+    return {**common, "name": LABELS[role], "model": "", "max_rounds": 3}
 
 
 def validate_repo(value: Any) -> str:

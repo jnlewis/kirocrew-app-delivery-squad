@@ -5,7 +5,7 @@ gh_analyst.py and gh_developer.py. Its part of the job message is JSON:
 
   {"issue_repo": "owner/tracker", "code_repos": ["owner/api", "owner/web"],
    "name": "Vega", "approvers": ["login"], "max_rounds": 3, "agent": "",
-   "model": "claude-opus-5.5", "workspace": "/abs/path", "folder": "My line",
+   "model": "", "workspace": "/abs/path", "folder": "My line",
    "steering": "", "guardrails": ["..."]}
 
 The reviewer agent sets its verdict label right after posting its summary; each tick
