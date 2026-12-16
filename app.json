@@ -1,41 +1,68 @@
 {
   "name": "delivery-squad",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "displayName": "Delivery Squad",
-  "description": "Turn GitHub issues into reviewed pull requests with an AI squad. An analyst writes user stories, a developer plans and builds after your approval, and a reviewer checks each pull request. Each squad runs on one Kiro Crew schedule with Start, Stop and a countdown to the next check.",
+  "description": "An AI squad for end-to-end software delivery, from requirements to release, working alongside your team. An analyst refines each issue into user stories, a developer plans and builds it after your approval, and a reviewer checks every pull request.",
   "author": "jfnlewis",
   "minKiroCrewVersion": "0.14.0",
   "defaultEnabled": false,
   "platform": {
-    "os": ["macos", "linux"]
+    "os": [
+      "macos",
+      "linux"
+    ]
   },
   "iconPath": "assets/icon.svg",
-  "tags": ["github", "automation", "code-review", "developer-tools"],
+  "screenshots": [
+    "assets/screenshots/squad-list.png",
+    "assets/screenshots/squad-members.png",
+    "assets/screenshots/squad-human-steps.png",
+    "assets/screenshots/github-issue.png",
+    "assets/screenshots/github-pr.png"
+  ],
+  "tags": [
+    "github",
+    "automation",
+    "code-review",
+    "developer-tools"
+  ],
   "highlights": [
-    "Analyst, developer and reviewer hand each issue on with GitHub labels",
-    "Human approval and merge steps, each of which can be bypassed per squad",
-    "Ask a member anything with @analyst or @developer in an issue comment",
-    "Several code repositories and a separate issue tracker per squad"
+    "Analyst, developer and reviewer pass each issue along with labels",
+    "You approve plans and merges, or let the squad handle either step",
+    "Ask a member anything with @analyst, @developer or @reviewer",
+    "Label only the issues you want the squad to take on"
   ],
   "permissions": {
     "cron": true,
     "storage": true,
-    "api": ["/api/apps/delivery-squad", "/api/apps/delivery-squad/*"]
+    "api": [
+      "/api/apps/delivery-squad",
+      "/api/apps/delivery-squad/*"
+    ]
   },
   "backend": {
-    "hooks": {"routes": "backend.hooks:register_routes"}
+    "hooks": {
+      "routes": "backend.hooks:register_routes"
+    }
   },
   "ui": {
     "entry": "dist/index.mjs",
     "pages": [
-      {"route": "/apps/delivery-squad", "label": "Delivery Squad"}
+      {
+        "route": "/apps/delivery-squad",
+        "label": "Delivery Squad"
+      }
     ]
   },
   "dependencies": {
-    "commands": ["gh", "git", "python3"]
+    "commands": [
+      "gh",
+      "git",
+      "python3"
+    ]
   },
   "useCases": [
-    "Hand GitHub issues to an AI squad that refines them, builds them after approval and reviews the resulting pull requests."
+    "Hand issues to an AI squad that refines them, builds them after your approval and reviews the result, while your team keeps the decisions."
   ],
   "configuration": [
     "Authenticate gh, create a squad (code repositories, issue tracker, a model for each member, optional steering and guardrails), then press Start."
