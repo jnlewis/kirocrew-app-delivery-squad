@@ -159,6 +159,12 @@ in {repo} (your PR for issue {cfg.issue_repo}#{n}) and asked for changes.
 # ── the tick ──────────────────────────────────────────────────────────────────
 
 
+def announce_build(cfg: Cfg, n: int) -> None:
+    """Right after the issue moves to agent: building, say so on the issue."""
+    squad.post_comment(cfg.issue_repo, n, "building", cfg.persona,
+                       "I'm building this now and will raise a pull request once it's done.")
+
+
 def ensure_labels(cfg: Cfg) -> None:
     squad.ensure(cfg, cfg.issue_repo, squad.ISSUE_LABELS)
     for repo in cfg.code_repos:
@@ -213,6 +219,7 @@ def tick_issues(ctx, cfg: Cfg, issues: list[dict], events: list[str]) -> None:
                 if building >= cfg.max_builds:
                     continue  # queued until a running build opens its PR
                 squad.set_label(cfg, repo, n, labels, squad.I_BUILD, squad.ISSUE_STATES)
+                announce_build(cfg, n)
                 building += 1
                 squad.send(ctx, cfg, session, build_prompt(cfg, n))
                 events.append(f"#{n} plan posted, building (approval bypassed)")
@@ -225,6 +232,7 @@ def tick_issues(ctx, cfg: Cfg, issues: list[dict], events: list[str]) -> None:
                 if building >= cfg.max_builds:
                     continue  # approved; queued until a running build opens its PR
                 squad.set_label(cfg, repo, n, labels, squad.I_BUILD, squad.ISSUE_STATES)
+                announce_build(cfg, n)
                 building += 1
                 squad.send(ctx, cfg, session, build_prompt(cfg, n))
                 events.append(f"#{n} approved, building")

@@ -203,7 +203,7 @@ def blocked_reason(repo: str, base: str, state: str) -> str:
 def hand_to_human(cfg: Cfg, repo: str, p: int, labels: set[str], text: str) -> None:
     squad.set_label(cfg, repo, p, labels, squad.P_HUMAN, squad.PR_STATES)
     squad.gh("-X", "POST", f"repos/{repo}/issues/{p}/comments", data={"body": (
-        f"<!-- kc-agent:merge-blocked -->\n[bot] {cfg.persona}: {text}"
+        f"<!-- kc-agent:merge-blocked -->\n{squad.bot_header(cfg.persona)}\n{text}"
     )})
 
 
@@ -274,6 +274,9 @@ def tick_repo(ctx, cfg: Cfg, repo: str, events: list[str]) -> None:
                 events.append(f"{tag}PR #{p} needs human: review rounds used up")
                 continue
             squad.set_label(cfg, repo, p, labels, squad.P_UNDER, squad.PR_STATES)
+            squad.post_comment(repo, p, "reviewing", cfg.persona,
+                               "I'm reviewing this pull request now." if rnd == 1 else
+                               f"I'm reviewing this pull request again now (round {rnd} of {cfg.max_rounds}).")
             squad.send(ctx, cfg, session_for(repo, p), review_prompt(cfg, repo, n, p, rnd))
             events.append(f"{tag}PR #{p} review round {rnd} started")
 

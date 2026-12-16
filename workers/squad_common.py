@@ -304,21 +304,38 @@ def repos_block(cfg: Cfg) -> str:
     return f"Issues live in `{cfg.issue_repo}`. Code repositories for this work:\n{lines}\n"
 
 
+BOT_TAG = "[Delivery Squad bot]"
+
+
+def bot_header(persona: str) -> str:
+    """The visible first line of every squad comment, after its marker."""
+    return f"**{BOT_TAG} {persona}:**"
+
+
+def post_comment(repo: str, n: int, marker: str, persona: str, text: str) -> None:
+    """Post a short status comment from the script itself (no model turn)."""
+    gh("-X", "POST", f"repos/{repo}/issues/{n}/comments",
+       data={"body": f"<!-- kc-agent:{marker} -->\n{bot_header(persona)}\n{text}"})
+
+
 def voice(cfg: Cfg) -> str:
-    """How every Delivery Squad comment reads: a short, plain note from a bot teammate."""
+    """How every Delivery Squad comment reads: a short note from a bot teammate."""
     return f"""How to write every comment (issue, PR or inline):
-- After the marker line, the visible text starts with `[bot] {cfg.persona}: ` and then reads
-  like a short note from a helpful teammate: plain first-person sentences, everyday words.
-- No formatting: no headings, no bold or italics, no emoji, no tables, no horizontal rules,
-  no checkboxes. Use a short numbered list only for several separate points or questions,
-  one line each. Put commands, file names and SHAs in plain text, not code blocks.
+- After the marker line, the first visible line is exactly `{bot_header(cfg.persona)}` on
+  its own, then a new line, then the message. Write it like a short note from a helpful
+  teammate: plain first-person sentences, everyday words.
+- Formatting only where it helps the reader: a short numbered or bulleted list for
+  several separate points, `inline code` for commands, file names and SHAs, and bold
+  for at most one or two key words. No headings, tables, emoji, horizontal rules or
+  checkboxes, and no long code blocks.
 - Short and to the point: say the outcome first, then only what the reader needs.
   Stay under about 150 words unless the step asks for a list of stories or plan steps.
 - When you answer someone, thank or address them by @login once, like "Thanks, @alice!".
 - No filler or sign-offs ("Great question", "Hope this helps", "Let me know if...").
 Example of the voice:
-  [bot] {cfg.persona}: Thanks, @alice! I can do this, with one change: the export will be
-  CSV only, since PDF needs a library we don't use yet.
+  {bot_header(cfg.persona)}
+  Thanks, @alice! I can do this, with one change: the export will be **CSV only**, since
+  PDF needs a library we don't use yet.
   1. Is CSV enough for now?
   2. Should it include archived items?"""
 

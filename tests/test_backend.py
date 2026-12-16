@@ -120,7 +120,7 @@ def test_message_matches_all_three_scripts():
 
     a = an.Cfg(json.dumps(msg["analyst"]))
     assert a.persona == "Analyst" and a.poll == 300
-    assert "[bot] Analyst: " in an.analysis_prompt(a, 7, "Add login")
+    assert "**[Delivery Squad bot] Analyst:**" in an.analysis_prompt(a, 7, "Add login")
     text = an.analysis_prompt(a, 7, "Add login")
     assert "<!-- kc-agent:stories -->" in text and '--add-label "agent: ready-for-dev"' in text
 
@@ -574,9 +574,9 @@ def test_every_prompt_asks_for_a_plain_short_bot_voice():
         "mention": (dev.squad.mention_prompt(d, "developer", "me/tracker", 1, comment), "Developer"),
     }
     for name, (text, persona) in prompts.items():
-        assert f"[bot] {persona}: " in text, name
-        assert "No formatting" in text, name
-        assert "**" not in text and "✅" not in text, name  # no bold or emoji left in the instructions
+        assert f"`**[Delivery Squad bot] {persona}:**` on\n  its own, then a new line" in text, name
+        assert "No headings, tables, emoji" in text and "under about 150 words" in text, name
+        assert "✅" not in text and "[bot] " not in text, name
     assert "@alice" in prompts["mention"][0]
 
 
@@ -657,7 +657,7 @@ def test_auto_merge_hands_a_refused_merge_to_a_human(monkeypatch):
     assert "PR #8 approved but merge failed, needs human" in rep.value.message
     assert ("POST", "repos/me/api/issues/8/labels", {"labels": ["agent: needs-human"]}) in fake.writes
     comment = next(w[2]["body"] for w in fake.writes if w[1] == "repos/me/api/issues/8/comments")
-    assert comment.startswith("<!-- kc-agent:merge-blocked -->\n[bot] ") and "Required status check" in comment
+    assert comment.startswith("<!-- kc-agent:merge-blocked -->\n**[Delivery Squad bot] ") and "Required status check" in comment
 
 
 def test_without_auto_merge_an_approved_pr_is_left_for_a_human(monkeypatch):
@@ -697,10 +697,10 @@ def test_branch_protection_block_is_explained_and_not_overridden(monkeypatch):
     assert not any(w[0] == "PUT" for w in fake.writes)  # no merge attempt, no admin override
     assert ("POST", "repos/me/api/issues/21/labels", {"labels": ["agent: needs-human"]}) in fake.writes
     text = comments[0]
-    assert text.startswith("<!-- kc-agent:merge-blocked -->\n[bot] ")
+    assert text.startswith("<!-- kc-agent:merge-blocked -->\n**[Delivery Squad bot] Agent X (Reviewer):**\n")
     assert "can't merge it automatically because the branch protection rules on main require " \
            "1 approving review and the build check to pass" in text
-    assert "doesn't count as a GitHub review" in text and "**" not in text
+    assert "doesn't count as a GitHub review" in text and text.count("**") == 2  # only the bold header
 
 
 def test_classic_protection_is_read_too(monkeypatch):
@@ -900,3 +900,69 @@ def test_task_counts_respect_the_label_filter(monkeypatch):
     fields = {"id": "al-00000011", **validate_line(line(code_repos=["me/api"], require_label=True))}
     counts = lines_mod.task_counts(fields)["counts"]
     assert counts["analyst"]["active"] == 1 and counts["reviewer"]["active"] == 0
+
+
+# ── status comments when work starts ────────────────────────────────────────
+
+
+def _bodies(fake, path):
+    return [w[2]["body"] for w in fake.writes if w[0] == "POST" and w[1] == path and "body" in (w[2] or {})]
+
+
+def test_developer_announces_the_build_right_after_labelling(monkeypatch):
+    from kiro_crew.cron_script import Report
+    plan = _comment(91, 15, "<!-- kc-agent:plan -->\nplan", at="2026-12-16T01:00:00Z")
+    approve = _comment(92, 15, "/approve", at="2026-12-16T02:00:00Z")
+    fake = FakeGitHub([_issue(15, ["agent: awaiting-approval"], comments=2)], {15: [plan, approve]})
+    dev, ctx = _persona("gh_developer", fake, monkeypatch)
+    with pytest.raises(Report):
+        dev.run(ctx)
+    paths = [w[1] for w in fake.writes]
+    label_at = paths.index("repos/me/tracker/issues/15/labels")
+    comment_at = paths.index("repos/me/tracker/issues/15/comments")
+    assert comment_at == label_at + 1  # straight after agent: building
+    body = _bodies(fake, "repos/me/tracker/issues/15/comments")[0]
+    assert body.startswith("<!-- kc-agent:building -->\n**[Delivery Squad bot] ")
+    assert body.endswith("I'm building this now and will raise a pull request once it's done.")
+
+
+def test_auto_build_also_announces_the_build(monkeypatch):
+    from kiro_crew.cron_script import Report
+    plan = _comment(93, 16, "<!-- kc-agent:plan -->\nplan", at="2026-12-16T02:00:00Z")
+    fake = FakeGitHub([_issue(16, ["agent: awaiting-approval"], comments=1)], {16: [plan]})
+    dev, ctx = _persona("gh_developer", fake, monkeypatch, auto_build=True)
+    with pytest.raises(Report):
+        dev.run(ctx)
+    assert len(_bodies(fake, "repos/me/tracker/issues/16/comments")) == 1
+
+
+def test_status_comments_are_not_mistaken_for_human_feedback():
+    dev = _load("gh_developer")
+    d = dev.Cfg(json.dumps({"issue_repo": "me/tracker", "code_repos": ["me/api"], "approvers": ["me"]}))
+    note = {"user": {"login": "me"}, "body": "<!-- kc-agent:building -->\n**[Delivery Squad bot] Developer:**\nI'm building this now."}
+    assert dev.squad.is_stage_comment(d, note) is False
+
+
+def test_reviewer_announces_the_review_right_after_labelling(monkeypatch):
+    from kiro_crew.cron_script import Report
+    pr = {"number": 60, "head": {"ref": "agent/issue-8"}, "labels": [{"name": "agent: needs-review"}]}
+    fake = FakeGitHub([], {60: []}, prs=[pr])
+    rev, ctx = _persona("gh_reviewer", fake, monkeypatch)
+    with pytest.raises(Report):
+        rev.run(ctx)
+    paths = [w[1] for w in fake.writes]
+    assert paths.index("repos/me/api/issues/60/comments") == paths.index("repos/me/api/issues/60/labels") + 1
+    body = _bodies(fake, "repos/me/api/issues/60/comments")[0]
+    assert body == ("<!-- kc-agent:reviewing -->\n**[Delivery Squad bot] Agent X (Reviewer):**\n"
+                    "I'm reviewing this pull request now.")
+
+
+def test_later_review_rounds_say_which_round(monkeypatch):
+    from kiro_crew.cron_script import Report
+    old = _pr_comment(94, 61, "<!-- kc-agent:review round=1 verdict=changes -->\nfix x")
+    pr = {"number": 61, "head": {"ref": "agent/issue-9"}, "labels": [{"name": "agent: needs-review"}]}
+    fake = FakeGitHub([], {61: [old]}, prs=[pr])
+    rev, ctx = _persona("gh_reviewer", fake, monkeypatch)
+    with pytest.raises(Report):
+        rev.run(ctx)
+    assert _bodies(fake, "repos/me/api/issues/61/comments")[0].endswith("(round 2 of 3).")

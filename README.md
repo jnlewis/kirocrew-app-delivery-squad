@@ -46,8 +46,11 @@ member explains, and politely declines any action the comment asks for (such as
 feedback. This rule lives in the prompt; the member's session keeps the tools its
 normal work needs.
 
-Every comment the squad posts starts with `[bot] <Role>:` and reads as a short,
-plain note: no headings, bold or emoji.
+Every comment the squad posts starts with a bold **[Delivery Squad bot] <Role>:**
+line, then the message on the next line. Comments stay short, with light formatting
+only where it helps (a short list, inline code, a bold key word). The developer
+comments on the issue as soon as it starts building, and the reviewer comments on
+the PR as soon as it starts reviewing.
 
 ## Use
 
