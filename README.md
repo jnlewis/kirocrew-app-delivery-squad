@@ -6,12 +6,20 @@ alongside your team. A Kiro Crew app.
 ## Install
 
 You need [Kiro Crew](https://github.com/kirodotdev/KiroCrew) 0.14.0 or later and the
-[GitHub CLI](https://cli.github.com/), signed in with `gh auth login`.
+[GitHub CLI](https://cli.github.com/), installed on the machine running Kiro Crew and
+signed in with `gh auth login` as the same user. The squad does all of its GitHub work
+as that account.
 
-```bash
-kirocrew app install https://github.com/jnlewis/kirocrew-app-delivery-squad.git
-kirocrew app enable delivery-squad
-```
+1. Install the app:
+
+   ```bash
+   kirocrew app install https://github.com/jnlewis/kirocrew-app-delivery-squad.git
+   ```
+
+2. In the Kiro Crew dashboard, open **Apps**, find **Delivery Squad** in your Library
+   and turn it on. Kiro Crew asks you to trust the app the first time; approve it.
+
+`kirocrew app enable delivery-squad` also works once the app is trusted.
 
 ## What it does
 

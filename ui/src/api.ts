@@ -85,6 +85,19 @@ export interface LineTasks {
   error: string | null
 }
 
+export interface GitHubStatus {
+  /** ok: gh installed and signed in; missing: no gh; signed_out: gh not signed in */
+  state: 'ok' | 'missing' | 'signed_out'
+  login: string | null
+}
+
+export interface ReposResponse {
+  github: GitHubStatus
+  repos: RepoOption[]
+  /** gh works but listing failed; typing owner/name still works */
+  list_error: string | null
+}
+
 export class ApiError extends Error {}
 
 let api: AppApi | null = null
@@ -114,7 +127,7 @@ async function post<T>(path: string, body: unknown = {}): Promise<T> {
 
 export const squadApi = {
   state: () => post<State>('state'),
-  repos: () => post<{ repos: RepoOption[] }>('repos'),
+  repos: () => post<ReposResponse>('repos'),
   models: () => post<{ models: ModelOption[] }>('models'),
   create: (line: LineFields) => post<State>('create', { line }),
   update: (id: string, line: LineFields) => post<State>('edit', { id, line }),

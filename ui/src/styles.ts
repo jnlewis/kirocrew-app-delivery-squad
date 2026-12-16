@@ -39,6 +39,9 @@ export const css = `
 .dsq-line-sched{display:flex;flex-direction:column;gap:6px}
 .dsq-interval{max-width:320px;padding-top:8px}
 .dsq-workspace{max-width:640px;padding-top:8px}
+.dsq-gh-setup{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:14px;border:1px solid color-mix(in srgb,var(--warn,#9a6700) 45%,var(--border,#d0d7de));border-radius:10px;background:var(--warn-subtle,#fff8c5);color:var(--text,#1f2328);font-size:13px}
+.dsq-gh-setup p{margin:0;line-height:1.5}
+.dsq-gh-setup a{color:var(--accent,#6e56cf)}
 .dsq-label-filter{display:flex;align-items:flex-start;gap:10px;padding:12px;border:1px solid var(--border,#d0d7de);border-radius:10px;background:var(--bg-accent,#f6f8fa);color:var(--text,#1f2328);font-size:13px;cursor:pointer}
 .dsq-label-filter input{margin-top:3px}
 .dsq-label-filter>span{display:flex;flex-direction:column;gap:3px}

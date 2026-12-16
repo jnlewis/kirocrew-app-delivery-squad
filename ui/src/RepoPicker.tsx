@@ -71,7 +71,7 @@ export default function RepoPicker({ mode, repos, loading, error, onReload, valu
         />
         <Btn type="button" onClick={onReload} busy={loading} title="Reload repositories from gh"><RefreshCw size={14} /></Btn>
       </div>
-      {error && <p className="dsq-hint dsq-warn">Could not list repositories: {error}. You can still type owner/name.</p>}
+      {error && <p className="dsq-hint dsq-warn">Couldn't list your repositories ({error}). You can type owner/name instead.</p>}
       <ul className="dsq-repo-list" role="listbox" aria-multiselectable={mode === 'multi'}>
         {canAddTyped && (
           <li>

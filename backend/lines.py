@@ -316,6 +316,27 @@ def _gh_json(args: list[str]) -> Any:
     return json.loads(proc.stdout or "null")
 
 
+def gh_status() -> dict[str, Any]:
+    """Whether the GitHub CLI is installed and signed in, and as whom.
+
+    The squad does all of its GitHub work as this account, so the wizard shows it
+    and refuses to go on without it.
+    """
+    try:
+        binary = _gh()
+    except GitHubError:
+        return {"state": "missing", "login": None}
+    try:
+        proc = subprocess.run([binary, "api", "user", "--jq", ".login"],
+                              capture_output=True, text=True, timeout=20)
+    except (subprocess.TimeoutExpired, OSError):
+        return {"state": "signed_out", "login": None}
+    login = (proc.stdout or "").strip()
+    if proc.returncode != 0 or not login:
+        return {"state": "signed_out", "login": None}
+    return {"state": "ok", "login": login[:80]}
+
+
 def list_repos() -> list[dict[str, Any]]:
     rows = _gh_json(["repo", "list", "--limit", "200",
                      "--json", "nameWithOwner,isPrivate,description,updatedAt,hasIssuesEnabled"]) or []
@@ -462,7 +483,14 @@ class LineService:
         }
 
     async def repos(self, _body: dict[str, Any]) -> dict[str, Any]:
-        return {"repos": await asyncio.to_thread(list_repos)}
+        github = await asyncio.to_thread(gh_status)
+        if github["state"] != "ok":
+            return {"github": github, "repos": [], "list_error": None}
+        try:
+            return {"github": github, "repos": await asyncio.to_thread(list_repos), "list_error": None}
+        except GitHubError as exc:
+            # gh works but the list did not come back: typing owner/name still works.
+            return {"github": github, "repos": [], "list_error": str(exc)[:200]}
 
     async def models(self, _body: dict[str, Any]) -> dict[str, Any]:
         return {"models": await asyncio.to_thread(list_models)}

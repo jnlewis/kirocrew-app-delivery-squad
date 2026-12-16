@@ -7,6 +7,7 @@ import { FLOW } from './personas'
 import { css } from './styles'
 import {
   squadApi,
+  type GitHubStatus,
   type Line,
   type LineTasks,
   type LineFields,
@@ -52,6 +53,7 @@ export default function LinesPage() {
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const [repos, setRepos] = useState<RepoOption[]>([])
   const [reposError, setReposError] = useState<string | null>(null)
+  const [github, setGithub] = useState<GitHubStatus | null>(null)
   const [reposLoading, setReposLoading] = useState(false)
   const [models, setModels] = useState<ModelOption[]>([])
   const [tasks, setTasks] = useState<Record<string, LineTasks>>({})
@@ -74,8 +76,10 @@ export default function LinesPage() {
   const loadRepos = useCallback(async () => {
     setReposLoading(true)
     try {
-      setRepos((await squadApi.repos()).repos)
-      setReposError(null)
+      const res = await squadApi.repos()
+      setRepos(res.repos)
+      setGithub(res.github)
+      setReposError(res.list_error)
     } catch (e) {
       setReposError((e as Error).message)
     } finally {
@@ -159,6 +163,7 @@ export default function LinesPage() {
           repos={repos}
           reposLoading={reposLoading}
           reposError={reposError}
+          github={github}
           onReloadRepos={() => void loadRepos()}
           models={models}
           onCancel={() => setView({ kind: 'list' })}

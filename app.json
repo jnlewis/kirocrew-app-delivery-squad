@@ -1,6 +1,6 @@
 {
   "name": "delivery-squad",
-  "version": "1.3.2",
+  "version": "1.3.3",
   "displayName": "Delivery Squad",
   "description": "An AI squad for end-to-end software delivery, from requirements to release, working alongside your team. An analyst refines each issue into user stories, a developer plans and builds it after your approval, and a reviewer checks every pull request.",
   "author": "jfnlewis",

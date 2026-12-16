@@ -1,9 +1,9 @@
 import { Fragment, useMemo, useState } from 'react'
-import { ArrowDown, AtSign, Check, ChevronLeft, ChevronRight, ListChecks, X } from 'lucide-react'
+import { ArrowDown, AtSign, Check, ChevronLeft, ChevronRight, ListChecks, RefreshCw, X } from 'lucide-react'
 import { Badge, Btn, ErrorNotice, Input } from '@kirocrew/app-sdk/ui'
 import RepoPicker from './RepoPicker'
 import { ACTIVE, META, WIZARD_FLOW, type Connector, type GateKey, type GateMeta, type PersonaMeta } from './personas'
-import { ROLES, type Engineer, type Line, type LineFields, type ModelOption, type RepoOption, type Role } from './api'
+import { ROLES, type Engineer, type GitHubStatus, type Line, type LineFields, type ModelOption, type RepoOption, type Role } from './api'
 
 const SQUAD_LABEL = 'Delivery Squad'
 const STEPS = ['Code repository', 'Issue tracker', 'Members', 'Steering & guardrails', 'Save'] as const
@@ -75,13 +75,14 @@ interface Props {
   repos: RepoOption[]
   reposLoading: boolean
   reposError: string | null
+  github: GitHubStatus | null
   onReloadRepos: () => void
   models: ModelOption[]
   onCancel: () => void
   onSave: (fields: LineFields) => Promise<void>
 }
 
-export default function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, onReloadRepos, models, onCancel, onSave }: Props) {
+export default function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, github, onReloadRepos, models, onCancel, onSave }: Props) {
   const [step, setStep] = useState(0)
   const [maxStep, setMaxStep] = useState(editing ? STEPS.length - 1 : 0)
   const [codeRepos, setCodeRepos] = useState<string[]>(editing?.code_repos ?? [])
@@ -121,12 +122,18 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
     return { takenCode: code, takenIssue: issue }
   }, [allLines, editing])
 
+  const ghBlocked = github !== null && github.state !== 'ok'
+  const ghError = github?.state === 'missing'
+    ? 'GitHub CLI is not installed.'
+    : 'GitHub CLI is not signed in.'
   const stepErrors: string[][] = [
-    codeRepos.length ? [] : ['Select at least one repository.'],
+    ghBlocked ? [ghError] : codeRepos.length ? [] : ['Select at least one repository.'],
     issueRepo ? (takenIssue[issueRepo.toLowerCase()] ? [`${issueRepo} is already the issue tracker for “${takenIssue[issueRepo.toLowerCase()]}”.`] : []) : ['Select the repository to read issues from.'],
     [...ROLES.flatMap((r) => engineerErrors(r, engineers[r])), ...intervalErrors(interval), ...workspaceErrors(workspace)],
     [],
-    !lineName.trim()
+    ghBlocked
+      ? [ghError]
+      : !lineName.trim()
       ? ['Give the squad a name.']
       : allLines.some((l) => l.id !== editing?.id && l.name.toLowerCase() === lineName.trim().replace(/\s+/g, ' ').toLowerCase())
         ? [`Another squad is already called “${lineName.trim()}”.`]
@@ -201,7 +208,13 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
           <section>
             <h3>Where is your code?</h3>
             <ProviderPick label="GitHub" hint="Repositories your gh login can read" />
-            <p className="dsq-hint">Select one or more repositories. Your squad branches, builds and opens pull requests here.</p>
+            {ghBlocked ? (
+              <GitHubSetup github={github!} loading={reposLoading} onRetry={onReloadRepos} />
+            ) : (<>
+            <p className="dsq-hint">
+              Select one or more repositories. Your squad branches, builds and opens pull requests here.
+              {github?.login && <> It works as <strong>@{github.login}</strong>, the account <code>gh</code> is signed in to.</>}
+            </p>
             <RepoPicker
               mode="multi"
               label="Code repositories"
@@ -213,6 +226,7 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
               onChange={setCodeRepos}
               taken={takenCode}
             />
+            </>)}
           </section>
         )}
 
@@ -379,6 +393,22 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
           </Btn>
         )}
       </div>
+    </div>
+  )
+}
+
+function GitHubSetup({ github, loading, onRetry }: { github: GitHubStatus; loading: boolean; onRetry: () => void }) {
+  const missing = github.state === 'missing'
+  return (
+    <div className="dsq-gh-setup" role="alert">
+      <strong>{missing ? 'Install the GitHub CLI to continue' : 'Sign in to the GitHub CLI to continue'}</strong>
+      <p>
+        Delivery Squad does all of its GitHub work through the GitHub CLI (<code>gh</code>) on the machine running
+        Kiro Crew, as the account it is signed in to. {missing
+          ? <>Install it from <a href="https://cli.github.com/" target="_blank" rel="noopener noreferrer">cli.github.com</a>, then run <code>gh auth login</code>.</>
+          : <>Run <code>gh auth login</code> as the user that runs Kiro Crew.</>}
+      </p>
+      <Btn type="button" busy={loading} onClick={onRetry}><RefreshCw size={14} /> Check again</Btn>
     </div>
   )
 }

@@ -966,3 +966,37 @@ def test_later_review_rounds_say_which_round(monkeypatch):
     with pytest.raises(Report):
         rev.run(ctx)
     assert _bodies(fake, "repos/me/api/issues/61/comments")[0].endswith("(round 2 of 3).")
+
+
+# ── GitHub CLI status for the wizard ─────────────────────────────────────────
+
+
+def _proc(code=0, out=""):
+    return SimpleNamespace(returncode=code, stdout=out, stderr="")
+
+
+def test_gh_status_reports_missing_signed_out_and_login(monkeypatch):
+    def no_gh():
+        raise lines_mod.GitHubError("gh CLI not found")
+    monkeypatch.setattr(lines_mod, "_gh", no_gh)
+    assert lines_mod.gh_status() == {"state": "missing", "login": None}
+
+    monkeypatch.setattr(lines_mod, "_gh", lambda: "/usr/bin/gh")
+    monkeypatch.setattr(lines_mod.subprocess, "run", lambda *a, **k: _proc(1, ""))
+    assert lines_mod.gh_status()["state"] == "signed_out"
+    monkeypatch.setattr(lines_mod.subprocess, "run", lambda *a, **k: _proc(0, "alice\n"))
+    assert lines_mod.gh_status() == {"state": "ok", "login": "alice"}
+
+
+def test_repos_endpoint_separates_no_gh_from_a_failed_list(ctx, monkeypatch):
+    r = LineService(ctx)
+    monkeypatch.setattr(lines_mod, "gh_status", lambda: {"state": "missing", "login": None})
+    out = run(r.repos({}))
+    assert out == {"github": {"state": "missing", "login": None}, "repos": [], "list_error": None}
+
+    monkeypatch.setattr(lines_mod, "gh_status", lambda: {"state": "ok", "login": "alice"})
+    def broken():
+        raise lines_mod.GitHubError("HTTP 502")
+    monkeypatch.setattr(lines_mod, "list_repos", broken)
+    out = run(r.repos({}))
+    assert out["github"]["login"] == "alice" and out["list_error"] == "HTTP 502"

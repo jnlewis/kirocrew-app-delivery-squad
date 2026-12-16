@@ -157,9 +157,9 @@ function RepoPicker({ mode, repos, loading, error, onReload, value, onChange, ta
 			error && /* @__PURE__ */ jsxs("p", {
 				className: "dsq-hint dsq-warn",
 				children: [
-					"Could not list repositories: ",
+					"Couldn't list your repositories (",
 					error,
-					". You can still type owner/name."
+					"). You can type owner/name instead."
 				]
 			}),
 			/* @__PURE__ */ jsxs("ul", {
@@ -429,7 +429,7 @@ function engineerErrors(role, d) {
 	if (meta.limit && (!Number.isInteger(limit) || limit < 1 || limit > 10)) out.push(`${meta.limit.label} must be 1–10.`);
 	return out;
 }
-function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, onReloadRepos, models, onCancel, onSave }) {
+function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, github, onReloadRepos, models, onCancel, onSave }) {
 	const [step, setStep] = useState(0);
 	const [maxStep, setMaxStep] = useState(editing ? STEPS.length - 1 : 0);
 	const [codeRepos, setCodeRepos] = useState(editing?.code_repos ?? []);
@@ -464,8 +464,10 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 			takenIssue: issue
 		};
 	}, [allLines, editing]);
+	const ghBlocked = github !== null && github.state !== "ok";
+	const ghError = github?.state === "missing" ? "GitHub CLI is not installed." : "GitHub CLI is not signed in.";
 	const stepErrors = [
-		codeRepos.length ? [] : ["Select at least one repository."],
+		ghBlocked ? [ghError] : codeRepos.length ? [] : ["Select at least one repository."],
 		issueRepo ? takenIssue[issueRepo.toLowerCase()] ? [`${issueRepo} is already the issue tracker for “${takenIssue[issueRepo.toLowerCase()]}”.`] : [] : ["Select the repository to read issues from."],
 		[
 			...ROLES.flatMap((r) => engineerErrors(r, engineers[r])),
@@ -473,7 +475,7 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 			...workspaceErrors(workspace)
 		],
 		[],
-		!lineName.trim() ? ["Give the squad a name."] : allLines.some((l) => l.id !== editing?.id && l.name.toLowerCase() === lineName.trim().replace(/\s+/g, " ").toLowerCase()) ? [`Another squad is already called “${lineName.trim()}”.`] : []
+		ghBlocked ? [ghError] : !lineName.trim() ? ["Give the squad a name."] : allLines.some((l) => l.id !== editing?.id && l.name.toLowerCase() === lineName.trim().replace(/\s+/g, " ").toLowerCase()) ? [`Another squad is already called “${lineName.trim()}”.`] : []
 	];
 	const blocking = stepErrors[step];
 	function go(next) {
@@ -558,11 +560,20 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 							label: "GitHub",
 							hint: "Repositories your gh login can read"
 						}),
-						/* @__PURE__ */ jsx("p", {
+						ghBlocked ? /* @__PURE__ */ jsx(GitHubSetup, {
+							github,
+							loading: reposLoading,
+							onRetry: onReloadRepos
+						}) : /* @__PURE__ */ jsxs(Fragment$1, { children: [/* @__PURE__ */ jsxs("p", {
 							className: "dsq-hint",
-							children: "Select one or more repositories. Your squad branches, builds and opens pull requests here."
-						}),
-						/* @__PURE__ */ jsx(RepoPicker, {
+							children: ["Select one or more repositories. Your squad branches, builds and opens pull requests here.", github?.login && /* @__PURE__ */ jsxs(Fragment$1, { children: [
+								" It works as ",
+								/* @__PURE__ */ jsxs("strong", { children: ["@", github.login] }),
+								", the account ",
+								/* @__PURE__ */ jsx("code", { children: "gh" }),
+								" is signed in to."
+							] })]
+						}), /* @__PURE__ */ jsx(RepoPicker, {
 							mode: "multi",
 							label: "Code repositories",
 							repos,
@@ -572,7 +583,7 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 							value: codeRepos,
 							onChange: setCodeRepos,
 							taken: takenCode
-						})
+						})] })
 					] }),
 					step === 1 && /* @__PURE__ */ jsxs("section", { children: [
 						/* @__PURE__ */ jsx("h3", { children: "Where should the squad pick up new tasks?" }),
@@ -856,6 +867,43 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 		]
 	});
 }
+function GitHubSetup({ github, loading, onRetry }) {
+	const missing = github.state === "missing";
+	return /* @__PURE__ */ jsxs("div", {
+		className: "dsq-gh-setup",
+		role: "alert",
+		children: [
+			/* @__PURE__ */ jsx("strong", { children: missing ? "Install the GitHub CLI to continue" : "Sign in to the GitHub CLI to continue" }),
+			/* @__PURE__ */ jsxs("p", { children: [
+				"Delivery Squad does all of its GitHub work through the GitHub CLI (",
+				/* @__PURE__ */ jsx("code", { children: "gh" }),
+				") on the machine running Kiro Crew, as the account it is signed in to. ",
+				missing ? /* @__PURE__ */ jsxs(Fragment$1, { children: [
+					"Install it from ",
+					/* @__PURE__ */ jsx("a", {
+						href: "https://cli.github.com/",
+						target: "_blank",
+						rel: "noopener noreferrer",
+						children: "cli.github.com"
+					}),
+					", then run ",
+					/* @__PURE__ */ jsx("code", { children: "gh auth login" }),
+					"."
+				] }) : /* @__PURE__ */ jsxs(Fragment$1, { children: [
+					"Run ",
+					/* @__PURE__ */ jsx("code", { children: "gh auth login" }),
+					" as the user that runs Kiro Crew."
+				] })
+			] }),
+			/* @__PURE__ */ jsxs(Btn, {
+				type: "button",
+				busy: loading,
+				onClick: onRetry,
+				children: [/* @__PURE__ */ jsx(RefreshCw, { size: 14 }), " Check again"]
+			})
+		]
+	});
+}
 function ProviderPick({ label, hint }) {
 	return /* @__PURE__ */ jsxs("div", {
 		className: "dsq-providers",
@@ -1089,6 +1137,9 @@ var css = `
 .dsq-line-sched{display:flex;flex-direction:column;gap:6px}
 .dsq-interval{max-width:320px;padding-top:8px}
 .dsq-workspace{max-width:640px;padding-top:8px}
+.dsq-gh-setup{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:14px;border:1px solid color-mix(in srgb,var(--warn,#9a6700) 45%,var(--border,#d0d7de));border-radius:10px;background:var(--warn-subtle,#fff8c5);color:var(--text,#1f2328);font-size:13px}
+.dsq-gh-setup p{margin:0;line-height:1.5}
+.dsq-gh-setup a{color:var(--accent,#6e56cf)}
 .dsq-label-filter{display:flex;align-items:flex-start;gap:10px;padding:12px;border:1px solid var(--border,#d0d7de);border-radius:10px;background:var(--bg-accent,#f6f8fa);color:var(--text,#1f2328);font-size:13px;cursor:pointer}
 .dsq-label-filter input{margin-top:3px}
 .dsq-label-filter>span{display:flex;flex-direction:column;gap:3px}
@@ -1236,6 +1287,7 @@ function LinesPage() {
 	const [confirmDelete, setConfirmDelete] = useState(null);
 	const [repos, setRepos] = useState([]);
 	const [reposError, setReposError] = useState(null);
+	const [github, setGithub] = useState(null);
 	const [reposLoading, setReposLoading] = useState(false);
 	const [models, setModels] = useState([]);
 	const [tasks, setTasks] = useState({});
@@ -1255,8 +1307,10 @@ function LinesPage() {
 	const loadRepos = useCallback(async () => {
 		setReposLoading(true);
 		try {
-			setRepos((await squadApi.repos()).repos);
-			setReposError(null);
+			const res = await squadApi.repos();
+			setRepos(res.repos);
+			setGithub(res.github);
+			setReposError(res.list_error);
 		} catch (e) {
 			setReposError(e.message);
 		} finally {
@@ -1332,6 +1386,7 @@ function LinesPage() {
 			repos,
 			reposLoading,
 			reposError,
+			github,
 			onReloadRepos: () => void loadRepos(),
 			models,
 			onCancel: () => setView({ kind: "list" }),
