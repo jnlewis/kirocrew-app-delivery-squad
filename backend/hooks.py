@@ -106,6 +106,7 @@ def register_routes(ctx: Any) -> list[Route]:
         Route("POST", "/edit", _route("update")),
         Route("POST", "/rename", _route("rename")),
         Route("POST", "/tasks", _route("tasks")),
+        Route("POST", "/errors", _route("errors")),
         Route("POST", "/delete", _route("delete")),
         Route("POST", "/start", _route("start")),
         Route("POST", "/stop", _route("stop")),

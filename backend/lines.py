@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .errors import recent_failures, summarize as summarize_error
 from .config import (
     ROLES,
     SCRIPT,
@@ -186,7 +187,7 @@ def describe(job: Any | None) -> dict[str, Any]:
     """The squad's schedule: status, countdown target and last result."""
     if job is None:
         return {"status": "stopped", "job_id": None, "next_run_at": None,
-                "last_run_at": None, "last_status": None, "last_error": None}
+                "last_run_at": None, "last_status": None, "last_error": None, "error_summary": None}
     if _active(job):
         status = "running"
     elif getattr(job, "auto_paused", False):
@@ -194,6 +195,7 @@ def describe(job: Any | None) -> dict[str, Any]:
     else:
         status = "stopped"
     err = getattr(job, "last_error", None)
+    err = err if isinstance(err, str) and err.strip() else None
     last_status = getattr(job, "last_status", None)
     return {
         "status": status,
@@ -201,7 +203,8 @@ def describe(job: Any | None) -> dict[str, Any]:
         "next_run_at": _next_run(job),
         "last_run_at": _iso(getattr(job, "last_run_ts", None)),
         "last_status": last_status if isinstance(last_status, str) else None,
-        "last_error": err[:600] if isinstance(err, str) and err else None,
+        "last_error": err[:8000] if err else None,
+        "error_summary": summarize_error(err, auto_paused=status == "auto_paused") if err else None,
     }
 
 
@@ -540,6 +543,15 @@ class LineService:
         force = body.get("refresh") is True
         results = await asyncio.gather(*(asyncio.to_thread(cached_task_counts, l, force) for l in lines))
         return {"tasks": {l["id"]: r for l, r in zip(lines, results)}}
+
+    async def errors(self, body: dict[str, Any]) -> dict[str, Any]:
+        """The squad's recent failed checks, for "View error"."""
+        line = await asyncio.to_thread(self.store.get, body.get("id"))
+        job = (await asyncio.to_thread(self.schedules.by_name)).get(job_name(line["id"]))
+        history = await asyncio.to_thread(recent_failures, str(getattr(job, "id", "")) if job else None)
+        current = describe(job)
+        return {**history, "last_error": current["last_error"], "error_summary": current["error_summary"],
+                "last_run_at": current["last_run_at"], "status": current["status"]}
 
     async def delete(self, body: dict[str, Any]) -> dict[str, Any]:
         line = await asyncio.to_thread(self.store.get, body.get("id"))

@@ -1,6 +1,6 @@
 import { useAppApi, useLanguageGeneration } from "@kirocrew/app-sdk";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowDown, AtSign, ChartColumn, Check, ChevronLeft, ChevronRight, CircleDot, Clock, FlaskConical, FolderGit2, GitMerge, Hammer, ListChecks, Lock, NotebookPen, Pencil, Play, Plus, RefreshCw, Rocket, SearchCheck, Square, Trash2, UserCheck, X } from "lucide-react";
+import { ArrowDown, AtSign, ChartColumn, Check, ChevronLeft, ChevronRight, CircleDot, Clock, Copy, FlaskConical, FolderGit2, GitMerge, Hammer, ListChecks, Lock, NotebookPen, Pencil, Play, Plus, RefreshCw, Rocket, SearchCheck, Square, Trash2, UserCheck, X } from "lucide-react";
 import { Badge, Btn, Card, ContentSkeleton, EmptyState, ErrorNotice, Input } from "@kirocrew/app-sdk/ui";
 import { Fragment as Fragment$1, jsx, jsxs } from "react/jsx-runtime";
 // src/api.ts
@@ -46,6 +46,7 @@ var squadApi = {
 		name
 	}),
 	tasks: (refresh = false) => post("tasks", { refresh }),
+	errors: (id) => post("errors", { id }),
 	remove: (id) => post("delete", { id }),
 	start: (id) => post("start", { id }),
 	stop: (id) => post("stop", { id })
@@ -1137,6 +1138,22 @@ var css = `
 .dsq-line-sched{display:flex;flex-direction:column;gap:6px}
 .dsq-interval{max-width:320px;padding-top:8px}
 .dsq-workspace{max-width:640px;padding-top:8px}
+.dsq-err-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px}
+.dsq-err-link{color:var(--accent,#6e56cf);padding:0;text-decoration:underline}
+.dsq-ok{color:var(--ok,#1a7f37)}
+.dsq-modal-backdrop{position:fixed;inset:0;z-index:50;display:grid;place-items:center;padding:20px;background:color-mix(in srgb,var(--bg,#000) 55%,transparent)}
+.dsq-modal{width:min(760px,100%);max-height:min(80vh,900px);overflow:auto;display:flex;flex-direction:column;gap:10px;padding:18px;border:1px solid var(--border,#d0d7de);border-radius:12px;background:var(--card,#fff);color:var(--card-fg,var(--text,#1f2328));box-shadow:var(--shadow-lg,0 12px 40px rgba(0,0,0,.25))}
+.dsq-modal-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.dsq-modal-head h2{margin:0;font-size:16px}
+.dsq-modal-foot{display:flex;justify-content:flex-end}
+.dsq-err-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.dsq-err-list details{border:1px solid var(--border,#d0d7de);border-radius:8px;background:var(--bg-accent,#f6f8fa);color:var(--text,#1f2328)}
+.dsq-err-list summary{display:flex;gap:10px;align-items:baseline;padding:8px 10px;cursor:pointer;font-size:13px}
+.dsq-err-time{flex:none;font-variant-numeric:tabular-nums;color:var(--muted,#656d76);font-size:12px}
+.dsq-err-sum{min-width:0}
+.dsq-err-part{padding:0 10px 10px}
+.dsq-err-member{font-size:12px;font-weight:600;margin-bottom:4px}
+.dsq-err-list pre{margin:0;padding:8px 10px;border-radius:6px;background:var(--bg,#fff);color:var(--text,#1f2328);border:1px solid var(--border,#d0d7de);font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .dsq-gh-setup{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:14px;border:1px solid color-mix(in srgb,var(--warn,#9a6700) 45%,var(--border,#d0d7de));border-radius:10px;background:var(--warn-subtle,#fff8c5);color:var(--text,#1f2328);font-size:13px}
 .dsq-gh-setup p{margin:0;line-height:1.5}
 .dsq-gh-setup a{color:var(--accent,#6e56cf)}
@@ -1468,6 +1485,7 @@ function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks
 	const status = LINE_STATUS[line.status];
 	const anyRunning = line.status === "running";
 	const sched = line.schedule;
+	const [showErrors, setShowErrors] = useState(false);
 	const nextMs = sched.next_run_at ? new Date(sched.next_run_at).getTime() - now : null;
 	return /* @__PURE__ */ jsxs(Card, {
 		className: "dsq-card dsq-line",
@@ -1554,9 +1572,17 @@ function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks
 							]
 						})]
 					}),
-					sched.last_error && /* @__PURE__ */ jsxs(Fragment$1, { children: [/* @__PURE__ */ jsx("dt", {}), /* @__PURE__ */ jsx("dd", {
-						className: "dsq-err",
-						children: sched.last_error
+					sched.last_error && /* @__PURE__ */ jsxs(Fragment$1, { children: [/* @__PURE__ */ jsx("dt", {}), /* @__PURE__ */ jsxs("dd", {
+						className: "dsq-err-line",
+						children: [/* @__PURE__ */ jsx("span", {
+							className: "dsq-err",
+							children: sched.error_summary ?? "The last check failed."
+						}), /* @__PURE__ */ jsx("button", {
+							type: "button",
+							className: "dsq-link-btn dsq-err-link",
+							onClick: () => setShowErrors(true),
+							children: "View error"
+						})]
 					})] })
 				]
 			}),
@@ -1641,8 +1667,130 @@ function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks
 						]
 					})] }, p.key);
 				})
+			}),
+			showErrors && /* @__PURE__ */ jsx(ErrorDialog, {
+				line,
+				onClose: () => setShowErrors(false)
 			})
 		]
+	});
+}
+var MEMBER_TITLE = {
+	analyst: "Analyst",
+	developer: "Developer",
+	reviewer: "Reviewer"
+};
+function ErrorDialog({ line, onClose }) {
+	const [log, setLog] = useState(null);
+	const [error, setError] = useState(null);
+	const [copied, setCopied] = useState(false);
+	useEffect(() => {
+		squadApi.errors(line.id).then(setLog, (e) => setError(e.message));
+	}, [line.id]);
+	useEffect(() => {
+		const onKey = (e) => {
+			if (e.key === "Escape") onClose();
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, [onClose]);
+	const failures = log?.failures.length ? log.failures : log?.last_error ? [{
+		at: log.last_run_at,
+		error: log.last_error,
+		parts: [],
+		summary: log.error_summary
+	}] : [];
+	const fullText = failures.map((f) => `${formatTime(f.at)}\n${f.error}`).join("\n\n");
+	async function copy() {
+		try {
+			await navigator.clipboard.writeText(fullText);
+			setCopied(true);
+			window.setTimeout(() => setCopied(false), 1500);
+		} catch {
+			setCopied(false);
+		}
+	}
+	return /* @__PURE__ */ jsx("div", {
+		className: "dsq-modal-backdrop",
+		onClick: onClose,
+		children: /* @__PURE__ */ jsxs("div", {
+			className: "dsq-modal",
+			role: "dialog",
+			"aria-modal": "true",
+			"aria-labelledby": "dsq-err-title",
+			onClick: (e) => e.stopPropagation(),
+			children: [
+				/* @__PURE__ */ jsxs("div", {
+					className: "dsq-modal-head",
+					children: [/* @__PURE__ */ jsxs("h2", {
+						id: "dsq-err-title",
+						children: ["Errors · ", line.name]
+					}), /* @__PURE__ */ jsx(Btn, {
+						onClick: onClose,
+						"aria-label": "Close",
+						children: /* @__PURE__ */ jsx(X, { size: 14 })
+					})]
+				}),
+				error && /* @__PURE__ */ jsx(ErrorNotice, {
+					message: error,
+					variant: "inline"
+				}),
+				!log && !error && /* @__PURE__ */ jsx(ContentSkeleton, { rows: 4 }),
+				log && /* @__PURE__ */ jsxs(Fragment$1, { children: [
+					log.recovered_at && /* @__PURE__ */ jsxs("p", {
+						className: "dsq-hint dsq-ok",
+						children: [
+							"A check has succeeded since, at ",
+							formatTime(log.recovered_at),
+							"."
+						]
+					}),
+					failures.length === 0 && /* @__PURE__ */ jsx("p", {
+						className: "dsq-hint",
+						children: "No failed checks recorded."
+					}),
+					failures.length > 0 && /* @__PURE__ */ jsxs("p", {
+						className: "dsq-hint",
+						children: [
+							"The ",
+							failures.length === 1 ? "most recent failed check" : `${failures.length} most recent failed checks`,
+							", newest first.",
+							!log.available && " Kiro Crew's run history was unavailable, so only the last error is shown."
+						]
+					}),
+					/* @__PURE__ */ jsx("ol", {
+						className: "dsq-err-list",
+						children: failures.map((f, i) => /* @__PURE__ */ jsx("li", { children: /* @__PURE__ */ jsxs("details", {
+							open: i === 0,
+							children: [/* @__PURE__ */ jsxs("summary", { children: [/* @__PURE__ */ jsx("span", {
+								className: "dsq-err-time",
+								children: formatTime(f.at)
+							}), /* @__PURE__ */ jsx("span", {
+								className: "dsq-err-sum",
+								children: f.summary?.replace(/^The last check failed\. /, "") ?? "Check failed"
+							})] }), f.parts.length > 0 ? f.parts.map((p, j) => /* @__PURE__ */ jsxs("div", {
+								className: "dsq-err-part",
+								children: [p.member && /* @__PURE__ */ jsx("div", {
+									className: "dsq-err-member",
+									children: MEMBER_TITLE[p.member] ?? p.member
+								}), /* @__PURE__ */ jsx("pre", { children: p.message })]
+							}, j)) : /* @__PURE__ */ jsx("pre", { children: f.error })]
+						}) }, `${f.at}-${i}`))
+					}),
+					failures.length > 0 && /* @__PURE__ */ jsx("div", {
+						className: "dsq-modal-foot",
+						children: /* @__PURE__ */ jsxs(Btn, {
+							onClick: () => void copy(),
+							children: [
+								/* @__PURE__ */ jsx(Copy, { size: 13 }),
+								" ",
+								copied ? "Copied" : "Copy full log"
+							]
+						})
+					})
+				] })
+			]
+		})
 	});
 }
 function LineName({ name, onRename, disabled }) {

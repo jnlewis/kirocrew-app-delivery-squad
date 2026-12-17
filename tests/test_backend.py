@@ -1024,3 +1024,61 @@ def test_repo_list_includes_org_and_collaborator_repos_and_skips_archived(monkey
 def test_no_member_has_a_preset_model():
     from backend.config import ROLES, default_engineer
     assert {r: default_engineer(r)["model"] for r in ROLES} == {"analyst": "", "developer": "", "reviewer": ""}
+
+
+# ── readable errors and "View error" ─────────────────────────────────────────
+
+from backend import errors as errors_mod  # noqa: E402
+
+NET = ("RuntimeError: analyst: RuntimeError: gh api repos/a/b/labels failed: error connecting to api.github.com\n"
+       "check your internet connection; developer: RuntimeError: gh api repos/a/b/labels failed: error connecting "
+       "to api.github.com; reviewer: RuntimeError: gh api repos/a/b/pulls failed: error connecting to api.github.com")
+
+
+def test_error_is_split_per_member_and_summarised_once():
+    parts = errors_mod.split_error(NET)
+    assert [p["member"] for p in parts] == ["analyst", "developer", "reviewer"]
+    assert parts[0]["message"].startswith("gh api repos/a/b/labels failed")
+    assert errors_mod.summarize(NET, auto_paused=True) == (
+        "Couldn't reach GitHub. Check this machine's internet connection. Press Start to resume.")
+    assert errors_mod.summarize(NET).startswith("The last check failed. Couldn't reach GitHub.")
+    assert errors_mod.summarize(None) is None and errors_mod.split_error("") == []
+
+
+def test_mixed_and_unknown_errors_name_the_member():
+    text = "developer: RuntimeError: gh api x failed: HTTP 401: Bad credentials; reviewer: ValueError: boom happened. more"
+    summary = errors_mod.summarize(text)
+    assert "GitHub sign-in failed" in summary and "Reviewer failed: boom happened." in summary
+    assert "(also:" not in str(errors_mod.split_error("analyst: RuntimeError: x (also: developer: #1 planning)")[0])
+
+
+def test_recent_failures_read_history_newest_first(tmp_path, monkeypatch):
+    path = tmp_path / "job1.jsonl"
+    rows = [
+        {"status": "failure", "started_at": 1000.0, "error": NET},
+        {"status": "failure", "started_at": 2000.0, "error": "analyst: RuntimeError: HTTP 404: Not Found"},
+        {"status": "success", "started_at": 3000.0, "finished_at": 3005.0},
+    ]
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n{partial")
+    monkeypatch.setattr(errors_mod, "_history_file", lambda job_id: path)
+    out = errors_mod.recent_failures("job1")
+    assert [f["at"][:19] for f in out["failures"]] == ["1970-01-01T00:33:20", "1970-01-01T00:16:40"]
+    assert out["failures"][1]["parts"][2]["member"] == "reviewer"
+    assert out["recovered_at"].startswith("1970-01-01T00:50:05") and out["available"] is True
+    assert errors_mod._history_file.__name__ == "<lambda>"
+
+
+def test_history_file_rejects_odd_job_ids():
+    assert errors_mod._history_file("../../etc/passwd") is None
+
+
+def test_state_carries_a_readable_summary(ctx):
+    r = LineService(ctx)
+    a = run(r.create({"line": line()}))["created"]
+    run(r.start({"id": a}))
+    job = ctx.cron.jobs[0]
+    job.last_error = NET
+    job.enabled, job.auto_paused = False, True
+    sched = run(r.state())["lines"][0]["schedule"]
+    assert sched["status"] == "auto_paused" and sched["error_summary"].startswith("Couldn't reach GitHub.")
+    assert sched["last_error"] == NET

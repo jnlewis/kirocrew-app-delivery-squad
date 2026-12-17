@@ -24,6 +24,8 @@ export interface Schedule {
   last_run_at: string | null
   last_status: string | null
   last_error: string | null
+  /** A plain sentence about last_error, for the squads page. */
+  error_summary: string | null
 }
 
 export interface LineFields {
@@ -98,6 +100,30 @@ export interface ReposResponse {
   list_error: string | null
 }
 
+export interface ErrorPart {
+  member: string
+  message: string
+}
+
+export interface FailedCheck {
+  at: string | null
+  error: string
+  parts: ErrorPart[]
+  summary: string | null
+}
+
+export interface ErrorLog {
+  failures: FailedCheck[]
+  /** When a check last succeeded after these failures, if it has. */
+  recovered_at: string | null
+  /** False when Kiro Crew's run history could not be read. */
+  available: boolean
+  last_error: string | null
+  error_summary: string | null
+  last_run_at: string | null
+  status: LineStatus
+}
+
 export class ApiError extends Error {}
 
 let api: AppApi | null = null
@@ -133,6 +159,7 @@ export const squadApi = {
   update: (id: string, line: LineFields) => post<State>('edit', { id, line }),
   rename: (id: string, name: string) => post<State>('rename', { id, name }),
   tasks: (refresh = false) => post<{ tasks: Record<string, LineTasks> }>('tasks', { refresh }),
+  errors: (id: string) => post<ErrorLog>('errors', { id }),
   remove: (id: string) => post<State>('delete', { id }),
   start: (id: string) => post<State>('start', { id }),
   stop: (id: string) => post<State>('stop', { id }),

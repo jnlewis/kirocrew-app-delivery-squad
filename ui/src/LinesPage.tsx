@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
-import { Check, ChevronRight, CircleDot, Clock, FolderGit2, Pencil, Play, Plus, RefreshCw, Square, Trash2, X } from 'lucide-react'
+import { Check, ChevronRight, CircleDot, Clock, Copy, FolderGit2, Pencil, Play, Plus, RefreshCw, Square, Trash2, X } from 'lucide-react'
 import { Badge, Btn, Card, ContentSkeleton, EmptyState, ErrorNotice, Input } from '@kirocrew/app-sdk/ui'
 import SquadIcon from './SquadIcon'
 import Wizard from './Wizard'
@@ -10,6 +10,8 @@ import {
   type GitHubStatus,
   type Line,
   type LineTasks,
+  type ErrorLog,
+  type FailedCheck,
   type LineFields,
   type LineStatus,
   type ModelOption,
@@ -250,6 +252,7 @@ function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks
   const status = LINE_STATUS[line.status]
   const anyRunning = line.status === 'running'
   const sched = line.schedule
+  const [showErrors, setShowErrors] = useState(false)
   const nextMs = sched.next_run_at ? new Date(sched.next_run_at).getTime() - now : null
   return (
     <Card className="dsq-card dsq-line">
@@ -295,7 +298,12 @@ function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks
               : <span>not scheduled</span>}
           <span className="dsq-hint"> · every {line.interval_secs}s · last check {formatTime(sched.last_run_at)}{sched.last_status ? ` (${sched.last_status})` : ''}</span>
         </dd>
-        {sched.last_error && <><dt /><dd className="dsq-err">{sched.last_error}</dd></>}
+        {sched.last_error && (
+          <><dt /><dd className="dsq-err-line">
+            <span className="dsq-err">{sched.error_summary ?? 'The last check failed.'}</span>
+            <button type="button" className="dsq-link-btn dsq-err-link" onClick={() => setShowErrors(true)}>View error</button>
+          </dd></>
+        )}
       </dl>
 
       <div className="dsq-flow-head">
@@ -339,7 +347,94 @@ function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks
           )
         })}
       </ol>
+      {showErrors && <ErrorDialog line={line} onClose={() => setShowErrors(false)} />}
     </Card>
+  )
+}
+
+const MEMBER_TITLE: Record<string, string> = { analyst: 'Analyst', developer: 'Developer', reviewer: 'Reviewer' }
+
+function ErrorDialog({ line, onClose }: { line: Line; onClose: () => void }) {
+  const [log, setLog] = useState<ErrorLog | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+
+  useEffect(() => {
+    squadApi.errors(line.id).then(setLog, (e) => setError((e as Error).message))
+  }, [line.id])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  // Prefer the run history; fall back to the schedule's own last error.
+  const failures: FailedCheck[] = log?.failures.length
+    ? log.failures
+    : log?.last_error
+      ? [{ at: log.last_run_at, error: log.last_error, parts: [], summary: log.error_summary }]
+      : []
+  const fullText = failures.map((f) => `${formatTime(f.at)}\n${f.error}`).join('\n\n')
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(fullText)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1500)
+    } catch {
+      setCopied(false)
+    }
+  }
+
+  return (
+    <div className="dsq-modal-backdrop" onClick={onClose}>
+      <div className="dsq-modal" role="dialog" aria-modal="true" aria-labelledby="dsq-err-title" onClick={(e) => e.stopPropagation()}>
+        <div className="dsq-modal-head">
+          <h2 id="dsq-err-title">Errors · {line.name}</h2>
+          <Btn onClick={onClose} aria-label="Close"><X size={14} /></Btn>
+        </div>
+        {error && <ErrorNotice message={error} variant="inline" />}
+        {!log && !error && <ContentSkeleton rows={4} />}
+        {log && (
+          <>
+            {log.recovered_at && <p className="dsq-hint dsq-ok">A check has succeeded since, at {formatTime(log.recovered_at)}.</p>}
+            {failures.length === 0 && <p className="dsq-hint">No failed checks recorded.</p>}
+            {failures.length > 0 && (
+              <p className="dsq-hint">
+                The {failures.length === 1 ? 'most recent failed check' : `${failures.length} most recent failed checks`}, newest first.
+                {!log.available && ' Kiro Crew\'s run history was unavailable, so only the last error is shown.'}
+              </p>
+            )}
+            <ol className="dsq-err-list">
+              {failures.map((f, i) => (
+                <li key={`${f.at}-${i}`}>
+                  <details open={i === 0}>
+                    <summary>
+                      <span className="dsq-err-time">{formatTime(f.at)}</span>
+                      <span className="dsq-err-sum">{f.summary?.replace(/^The last check failed\. /, '') ?? 'Check failed'}</span>
+                    </summary>
+                    {f.parts.length > 0
+                      ? f.parts.map((p, j) => (
+                        <div key={j} className="dsq-err-part">
+                          {p.member && <div className="dsq-err-member">{MEMBER_TITLE[p.member] ?? p.member}</div>}
+                          <pre>{p.message}</pre>
+                        </div>
+                      ))
+                      : <pre>{f.error}</pre>}
+                  </details>
+                </li>
+              ))}
+            </ol>
+            {failures.length > 0 && (
+              <div className="dsq-modal-foot">
+                <Btn onClick={() => void copy()}><Copy size={13} /> {copied ? 'Copied' : 'Copy full log'}</Btn>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
   )
 }
 

@@ -39,6 +39,22 @@ export const css = `
 .dsq-line-sched{display:flex;flex-direction:column;gap:6px}
 .dsq-interval{max-width:320px;padding-top:8px}
 .dsq-workspace{max-width:640px;padding-top:8px}
+.dsq-err-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px}
+.dsq-err-link{color:var(--accent,#6e56cf);padding:0;text-decoration:underline}
+.dsq-ok{color:var(--ok,#1a7f37)}
+.dsq-modal-backdrop{position:fixed;inset:0;z-index:50;display:grid;place-items:center;padding:20px;background:color-mix(in srgb,var(--bg,#000) 55%,transparent)}
+.dsq-modal{width:min(760px,100%);max-height:min(80vh,900px);overflow:auto;display:flex;flex-direction:column;gap:10px;padding:18px;border:1px solid var(--border,#d0d7de);border-radius:12px;background:var(--card,#fff);color:var(--card-fg,var(--text,#1f2328));box-shadow:var(--shadow-lg,0 12px 40px rgba(0,0,0,.25))}
+.dsq-modal-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.dsq-modal-head h2{margin:0;font-size:16px}
+.dsq-modal-foot{display:flex;justify-content:flex-end}
+.dsq-err-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.dsq-err-list details{border:1px solid var(--border,#d0d7de);border-radius:8px;background:var(--bg-accent,#f6f8fa);color:var(--text,#1f2328)}
+.dsq-err-list summary{display:flex;gap:10px;align-items:baseline;padding:8px 10px;cursor:pointer;font-size:13px}
+.dsq-err-time{flex:none;font-variant-numeric:tabular-nums;color:var(--muted,#656d76);font-size:12px}
+.dsq-err-sum{min-width:0}
+.dsq-err-part{padding:0 10px 10px}
+.dsq-err-member{font-size:12px;font-weight:600;margin-bottom:4px}
+.dsq-err-list pre{margin:0;padding:8px 10px;border-radius:6px;background:var(--bg,#fff);color:var(--text,#1f2328);border:1px solid var(--border,#d0d7de);font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .dsq-gh-setup{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:14px;border:1px solid color-mix(in srgb,var(--warn,#9a6700) 45%,var(--border,#d0d7de));border-radius:10px;background:var(--warn-subtle,#fff8c5);color:var(--text,#1f2328);font-size:13px}
 .dsq-gh-setup p{margin:0;line-height:1.5}
 .dsq-gh-setup a{color:var(--accent,#6e56cf)}
