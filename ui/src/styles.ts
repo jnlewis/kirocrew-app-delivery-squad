@@ -210,6 +210,11 @@ export const css = `
 .dsq-ev-main{display:flex;flex-wrap:wrap;gap:2px 8px;align-items:baseline;min-width:0}
 .dsq-page code.dsq-ev-path{overflow-wrap:anywhere;font-size:11px}
 .dsq-log-foot{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.dsq-about{display:flex;flex-direction:column;align-items:center;gap:6px;padding:40px 20px;text-align:center;border:1px solid var(--border,#d0d7de);border-radius:12px;background:var(--card,transparent);color:var(--text,#1f2328)}
+.dsq-about svg{margin-bottom:8px}
+.dsq-about h2{margin:0;font-size:20px}
+.dsq-about-version{margin:0;font-size:13px;font-variant-numeric:tabular-nums;color:var(--muted,#656d76)}
+.dsq-about-desc{margin:8px 0 0;max-width:560px;font-size:13px;line-height:1.55}
 @media (max-width:720px){.dsq-more-body{grid-template-columns:1fr}.dsq-more-nav{flex-direction:row;position:static;overflow-x:auto}.dsq-more-item{width:auto}.dsq-log-time{width:auto}.dsq-log summary{flex-wrap:wrap}.dsq-ev{grid-template-columns:auto 1fr}.dsq-ev-time,.dsq-ev-ms{display:none}}
 @media (max-width:560px){.dsq-form{grid-template-columns:1fr}.dsq-steps li{min-width:100%}}
 `

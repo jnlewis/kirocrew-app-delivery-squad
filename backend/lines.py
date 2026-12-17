@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import recent_failures, summarize as summarize_error
+from .about import about as read_about
 from .events import EventLog
 from .config import (
     ROLES,
@@ -572,6 +573,10 @@ class LineService:
                                          q=q, before=before, limit=limit)
         lines = await asyncio.to_thread(self.store.lines)
         return {**result, "squads": [{"id": l["id"], "name": l["name"]} for l in lines]}
+
+    async def about(self, _body: dict[str, Any]) -> dict[str, Any]:
+        """The More > About page: name and version from the installed manifest."""
+        return await asyncio.to_thread(read_about)
 
     async def errors(self, body: dict[str, Any]) -> dict[str, Any]:
         """The squad's recent failed checks, for "View error"."""

@@ -1,6 +1,6 @@
 import { useAppApi, useLanguageGeneration } from "@kirocrew/app-sdk";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowLeft, AtSign, ChartColumn, Check, ChevronLeft, ChevronRight, CircleDot, Clock, Copy, Ellipsis, FlaskConical, FolderGit2, GitMerge, Hammer, ListChecks, Lock, MessageSquare, NotebookPen, Pencil, Play, Plus, RefreshCw, Rocket, ScrollText, Search, SearchCheck, Square, Trash2, UserCheck, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, AtSign, ChartColumn, Check, ChevronLeft, ChevronRight, CircleDot, Clock, Copy, Ellipsis, FlaskConical, FolderGit2, GitMerge, Hammer, Info, ListChecks, Lock, MessageSquare, NotebookPen, Pencil, Play, Plus, RefreshCw, Rocket, ScrollText, Search, SearchCheck, Square, Trash2, UserCheck, X } from "lucide-react";
 import { Badge, Btn, Card, ContentSkeleton, EmptyState, ErrorNotice, Input } from "@kirocrew/app-sdk/ui";
 import { Fragment as Fragment$1, jsx, jsxs } from "react/jsx-runtime";
 // src/api.ts
@@ -48,6 +48,7 @@ var squadApi = {
 	tasks: (refresh = false) => post("tasks", { refresh }),
 	errors: (id) => post("errors", { id }),
 	logs: (query) => post("logs", query),
+	about: () => post("about"),
 	remove: (id) => post("delete", { id }),
 	start: (id) => post("start", { id }),
 	stop: (id) => post("stop", { id })
@@ -1098,6 +1099,38 @@ function PersonaForm({ step, meta, draft, models, onChange }) {
 		]
 	});
 }
+// src/AboutPage.tsx
+function AboutPage() {
+	const [about, setAbout] = useState(null);
+	const [error, setError] = useState(null);
+	useEffect(() => {
+		squadApi.about().then(setAbout, (e) => setError(e.message));
+	}, []);
+	if (error) return /* @__PURE__ */ jsx(ErrorNotice, {
+		title: "Could not read the app details",
+		message: error
+	});
+	if (!about) return /* @__PURE__ */ jsx(ContentSkeleton, { rows: 3 });
+	return /* @__PURE__ */ jsxs("section", {
+		className: "dsq-about",
+		children: [
+			/* @__PURE__ */ jsx(SquadIcon, { size: 72 }),
+			/* @__PURE__ */ jsx("h2", { children: about.display_name }),
+			about.version && /* @__PURE__ */ jsxs("p", {
+				className: "dsq-about-version",
+				children: ["Version ", about.version]
+			}),
+			about.description && /* @__PURE__ */ jsx("p", {
+				className: "dsq-about-desc",
+				children: about.description
+			}),
+			about.author && /* @__PURE__ */ jsxs("p", {
+				className: "dsq-hint",
+				children: ["By ", about.author]
+			})
+		]
+	});
+}
 // src/LogsPage.tsx
 var OUTCOME = {
 	acted: {
@@ -1547,6 +1580,11 @@ var SECTIONS = [{
 	label: "Logs",
 	hint: "Checks, GitHub calls and results",
 	icon: /* @__PURE__ */ jsx(ScrollText, { size: 15 })
+}, {
+	key: "about",
+	label: "About",
+	hint: "App name and version",
+	icon: /* @__PURE__ */ jsx(Info, { size: 15 })
 }];
 function MorePage({ onBack }) {
 	const [section, setSection] = useState("logs");
@@ -1576,10 +1614,10 @@ function MorePage({ onBack }) {
 					onClick: () => setSection(s.key),
 					children: [s.icon, /* @__PURE__ */ jsx("span", { children: s.label })]
 				}, s.key))
-			}), /* @__PURE__ */ jsx("main", {
+			}), /* @__PURE__ */ jsxs("main", {
 				className: "dsq-more-main",
 				"aria-label": current.label,
-				children: section === "logs" && /* @__PURE__ */ jsx(LogsPage, {})
+				children: [section === "logs" && /* @__PURE__ */ jsx(LogsPage, {}), section === "about" && /* @__PURE__ */ jsx(AboutPage, {})]
 			})]
 		})]
 	});
@@ -1796,6 +1834,11 @@ var css = `
 .dsq-ev-main{display:flex;flex-wrap:wrap;gap:2px 8px;align-items:baseline;min-width:0}
 .dsq-page code.dsq-ev-path{overflow-wrap:anywhere;font-size:11px}
 .dsq-log-foot{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.dsq-about{display:flex;flex-direction:column;align-items:center;gap:6px;padding:40px 20px;text-align:center;border:1px solid var(--border,#d0d7de);border-radius:12px;background:var(--card,transparent);color:var(--text,#1f2328)}
+.dsq-about svg{margin-bottom:8px}
+.dsq-about h2{margin:0;font-size:20px}
+.dsq-about-version{margin:0;font-size:13px;font-variant-numeric:tabular-nums;color:var(--muted,#656d76)}
+.dsq-about-desc{margin:8px 0 0;max-width:560px;font-size:13px;line-height:1.55}
 @media (max-width:720px){.dsq-more-body{grid-template-columns:1fr}.dsq-more-nav{flex-direction:row;position:static;overflow-x:auto}.dsq-more-item{width:auto}.dsq-log-time{width:auto}.dsq-log summary{flex-wrap:wrap}.dsq-ev{grid-template-columns:auto 1fr}.dsq-ev-time,.dsq-ev-ms{display:none}}
 @media (max-width:560px){.dsq-form{grid-template-columns:1fr}.dsq-steps li{min-width:100%}}
 `;

@@ -1,13 +1,15 @@
 import { useState, type ReactNode } from 'react'
-import { ArrowLeft, ScrollText } from 'lucide-react'
+import { ArrowLeft, Info, ScrollText } from 'lucide-react'
 import { Btn } from '@kirocrew/app-sdk/ui'
+import AboutPage from './AboutPage'
 import LogsPage from './LogsPage'
 
-type Section = 'logs'
+type Section = 'logs' | 'about'
 
 // Pages for advanced users. Add an entry here and a case below for each new page.
 const SECTIONS: { key: Section; label: string; hint: string; icon: ReactNode }[] = [
   { key: 'logs', label: 'Logs', hint: 'Checks, GitHub calls and results', icon: <ScrollText size={15} /> },
+  { key: 'about', label: 'About', hint: 'App name and version', icon: <Info size={15} /> },
 ]
 
 export default function MorePage({ onBack }: { onBack: () => void }) {
@@ -39,6 +41,7 @@ export default function MorePage({ onBack }: { onBack: () => void }) {
         </nav>
         <main className="dsq-more-main" aria-label={current.label}>
           {section === 'logs' && <LogsPage />}
+          {section === 'about' && <AboutPage />}
         </main>
       </div>
     </div>

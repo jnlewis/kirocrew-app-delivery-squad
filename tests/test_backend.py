@@ -1203,3 +1203,30 @@ def test_logs_route_ingests_and_lists_squads(ctx, tmp_path, monkeypatch):
     assert [c["squad_id"] for c in out["checks"]] == [a] and out["squads"][0]["id"] == a
     with pytest.raises(Exception):
         run(r.logs({"squad": "../x"}))
+
+
+# ── About ────────────────────────────────────────────────────────────────────
+
+
+def test_about_reads_the_installed_manifest(ctx):
+    manifest = json.loads((Path(__file__).resolve().parents[1] / "app.json").read_text())
+    out = run(LineService(ctx).about({}))
+    assert out["version"] == manifest["version"] and out["display_name"] == "Delivery Squad"
+    assert out["name"] == "delivery-squad" and out["author"] == manifest["author"]
+
+
+def test_about_follows_the_manifest_and_fails_clearly(tmp_path):
+    from backend.about import about
+
+    path = tmp_path / "app.json"
+    path.write_text(json.dumps({"name": "x", "version": "9.9.9"}))
+    assert about(path) == {"name": "x", "display_name": "x", "version": "9.9.9", "description": "", "author": ""}
+    path.write_text("{broken")
+    with pytest.raises(RuntimeError, match="manifest"):
+        about(path)
+
+
+def test_about_route_is_registered():
+    from backend.hooks import register_routes
+
+    assert "/about" in {r.path for r in register_routes(SimpleNamespace())}

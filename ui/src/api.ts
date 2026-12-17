@@ -186,6 +186,15 @@ export interface LogsResponse {
   squads: { id: string; name: string }[]
 }
 
+/** The More > About page, read from the installed app manifest. */
+export interface About {
+  name: string
+  display_name: string
+  version: string
+  description: string
+  author: string
+}
+
 export class ApiError extends Error {}
 
 let api: AppApi | null = null
@@ -223,6 +232,7 @@ export const squadApi = {
   tasks: (refresh = false) => post<{ tasks: Record<string, LineTasks> }>('tasks', { refresh }),
   errors: (id: string) => post<ErrorLog>('errors', { id }),
   logs: (query: LogsQuery) => post<LogsResponse>('logs', query),
+  about: () => post<About>('about'),
   remove: (id: string) => post<State>('delete', { id }),
   start: (id: string) => post<State>('start', { id }),
   stop: (id: string) => post<State>('stop', { id }),
