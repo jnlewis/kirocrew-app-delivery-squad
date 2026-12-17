@@ -1,6 +1,6 @@
 import { useAppApi, useLanguageGeneration } from "@kirocrew/app-sdk";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowLeft, AtSign, ChartColumn, Check, ChevronLeft, ChevronRight, CircleDot, Clock, Copy, Ellipsis, FlaskConical, FolderGit2, GitMerge, Hammer, Info, ListChecks, Lock, MessageSquare, NotebookPen, Pencil, Play, Plus, RefreshCw, Rocket, ScrollText, Search, SearchCheck, Square, Trash2, UserCheck, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, AtSign, Bug, ChartColumn, Check, ChevronLeft, ChevronRight, CircleDot, Clock, Copy, Ellipsis, FlaskConical, FolderGit2, GitMerge, Hammer, Info, ListChecks, Lock, MessageSquare, NotebookPen, Pencil, Play, Plus, RefreshCw, Rocket, ScrollText, Search, SearchCheck, Square, Trash2, UserCheck, X } from "lucide-react";
 import { Badge, Btn, Card, ContentSkeleton, EmptyState, ErrorNotice, Input } from "@kirocrew/app-sdk/ui";
 import { Fragment as Fragment$1, jsx, jsxs } from "react/jsx-runtime";
 // src/api.ts
@@ -49,6 +49,12 @@ var squadApi = {
 	errors: (id) => post("errors", { id }),
 	logs: (query) => post("logs", query),
 	about: () => post("about"),
+	debug: (on) => post("debug", { on }),
+	debugLog: (squad, start, end) => post("debug_log", {
+		squad,
+		start,
+		end
+	}),
 	remove: (id) => post("delete", { id }),
 	start: (id) => post("start", { id }),
 	stop: (id) => post("stop", { id })
@@ -1131,6 +1137,222 @@ function AboutPage() {
 		]
 	});
 }
+// src/DebugView.tsx
+function formatWhen$1(iso) {
+	if (!iso) return "";
+	const d = new Date(iso);
+	return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(void 0, {
+		dateStyle: "medium",
+		timeStyle: "short"
+	});
+}
+function formatClock$1(iso) {
+	if (!iso) return "";
+	const d = new Date(iso);
+	return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString(void 0, {
+		hour: "2-digit",
+		minute: "2-digit",
+		second: "2-digit"
+	});
+}
+function formatSize(chars) {
+	return chars < 1024 ? `${chars} B` : `${(chars / 1024).toFixed(chars < 10240 ? 1 : 0)} KB`;
+}
+/** Pretty-print a gh response when it is JSON; otherwise show it as it came. */
+function pretty(text) {
+	const trimmed = text.trim();
+	if (!trimmed) return "";
+	try {
+		return JSON.stringify(JSON.parse(trimmed), null, 2);
+	} catch {
+		return text;
+	}
+}
+/** The switch at the top of the Logs page. */
+function DebugPanel({ state, onChange }) {
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState(null);
+	async function toggle() {
+		setBusy(true);
+		try {
+			onChange(await squadApi.debug(!state.on));
+			setError(null);
+		} catch (e) {
+			setError(e.message);
+		} finally {
+			setBusy(false);
+		}
+	}
+	return /* @__PURE__ */ jsxs("div", {
+		className: `dsq-debug-panel${state.on ? " is-on" : ""}`,
+		children: [
+			/* @__PURE__ */ jsx(Bug, {
+				size: 16,
+				"aria-hidden": true
+			}),
+			/* @__PURE__ */ jsxs("div", {
+				className: "dsq-debug-text",
+				children: [
+					/* @__PURE__ */ jsx("strong", { children: state.on ? `Debug mode is on until ${formatWhen$1(state.until)}` : "Debug mode is off" }),
+					/* @__PURE__ */ jsx("span", {
+						className: "dsq-hint",
+						children: state.on ? `From the next check, each check records every gh command with its full response, each issue and pull request a member looked at and why it acted, waited or skipped it, and every prompt it sent. Open a check below to see them. Records are kept for ${state.keep_days} days.` : `Turn it on to troubleshoot: each check records every gh command with its full response, and why each member acted on or skipped each issue and pull request. It turns itself off after ${state.hours} hours.`
+					}),
+					error && /* @__PURE__ */ jsx("span", {
+						className: "dsq-err",
+						children: error
+					})
+				]
+			}),
+			/* @__PURE__ */ jsx(Btn, {
+				primary: !state.on,
+				busy,
+				onClick: () => void toggle(),
+				children: state.on ? "Turn off" : "Turn on debug mode"
+			})
+		]
+	});
+}
+var ACTION = {
+	act: {
+		label: "Acting",
+		variant: "ok"
+	},
+	wait: {
+		label: "Waiting",
+		variant: "warn"
+	},
+	skip: {
+		label: "Skipped",
+		variant: "muted"
+	}
+};
+/** One member's debug records for a check, in the order they were written. */
+function DebugRecords({ records }) {
+	return /* @__PURE__ */ jsx("ul", {
+		className: "dsq-dbg-list",
+		children: records.map((r, i) => /* @__PURE__ */ jsx(DebugLine, { record: r }, i))
+	});
+}
+function DebugLine({ record: r }) {
+	if (r.kind === "decision") {
+		const a = ACTION[r.action ?? ""] ?? ACTION.skip;
+		return /* @__PURE__ */ jsxs("li", {
+			className: "dsq-dbg dsq-dbg-decision",
+			children: [
+				/* @__PURE__ */ jsx("span", {
+					className: "dsq-ev-time",
+					children: formatClock$1(r.at)
+				}),
+				/* @__PURE__ */ jsx(Badge, {
+					variant: a.variant,
+					children: a.label
+				}),
+				/* @__PURE__ */ jsxs("span", {
+					className: "dsq-dbg-main",
+					children: [
+						/* @__PURE__ */ jsxs("span", { children: [/* @__PURE__ */ jsx("strong", { children: r.item }), r.title && /* @__PURE__ */ jsxs("span", {
+							className: "dsq-hint",
+							children: [" ", r.title]
+						})] }),
+						/* @__PURE__ */ jsx("span", { children: r.reason }),
+						(r.author || r.labels && r.labels.length > 0) && /* @__PURE__ */ jsxs("span", {
+							className: "dsq-dbg-facts",
+							children: [r.author && /* @__PURE__ */ jsxs("span", {
+								className: "dsq-hint",
+								children: ["by @", r.author]
+							}), r.labels?.map((l) => /* @__PURE__ */ jsx("code", { children: l }, l))]
+						})
+					]
+				})
+			]
+		});
+	}
+	if (r.kind === "gh") {
+		const out = r.stdout ?? "";
+		const failed = r.exit !== 0;
+		return /* @__PURE__ */ jsx("li", {
+			className: `dsq-dbg${failed ? " is-failed" : ""}`,
+			children: /* @__PURE__ */ jsxs("details", { children: [/* @__PURE__ */ jsxs("summary", { children: [
+				/* @__PURE__ */ jsx("span", {
+					className: "dsq-ev-time",
+					children: formatClock$1(r.at)
+				}),
+				/* @__PURE__ */ jsx("code", {
+					className: "dsq-dbg-cmd",
+					children: r.command
+				}),
+				/* @__PURE__ */ jsxs("span", {
+					className: failed ? "dsq-err" : "dsq-hint",
+					children: [
+						r.exit === null || r.exit === void 0 ? "timed out" : `exit ${r.exit}`,
+						" · ",
+						r.ms,
+						" ms · ",
+						formatSize(out.length)
+					]
+				})
+			] }), /* @__PURE__ */ jsxs("div", {
+				className: "dsq-dbg-body",
+				children: [
+					r.input !== void 0 && r.input !== null && /* @__PURE__ */ jsxs(Fragment$1, { children: [/* @__PURE__ */ jsx("div", {
+						className: "dsq-dbg-label",
+						children: "Input (sent on stdin)"
+					}), /* @__PURE__ */ jsx("pre", { children: JSON.stringify(r.input, null, 2) })] }),
+					/* @__PURE__ */ jsx("div", {
+						className: "dsq-dbg-label",
+						children: "Response"
+					}),
+					/* @__PURE__ */ jsx("pre", { children: pretty(out) || "(empty)" }),
+					r.stderr && /* @__PURE__ */ jsxs(Fragment$1, { children: [/* @__PURE__ */ jsx("div", {
+						className: "dsq-dbg-label",
+						children: "stderr"
+					}), /* @__PURE__ */ jsx("pre", { children: r.stderr })] })
+				]
+			})] })
+		});
+	}
+	if (r.kind === "session") return /* @__PURE__ */ jsx("li", {
+		className: "dsq-dbg",
+		children: /* @__PURE__ */ jsxs("details", { children: [/* @__PURE__ */ jsxs("summary", { children: [
+			/* @__PURE__ */ jsx("span", {
+				className: "dsq-ev-time",
+				children: formatClock$1(r.at)
+			}),
+			/* @__PURE__ */ jsxs("span", { children: ["Prompt to agent session ", /* @__PURE__ */ jsx("code", { children: r.session })] }),
+			/* @__PURE__ */ jsx("span", {
+				className: "dsq-hint",
+				children: formatSize((r.prompt ?? "").length)
+			})
+		] }), /* @__PURE__ */ jsx("div", {
+			className: "dsq-dbg-body",
+			children: /* @__PURE__ */ jsx("pre", { children: r.prompt })
+		})] })
+	});
+	if (r.kind === "config") {
+		const { t: _t, at: _at, kind: _k, member: _m, ...settings } = r;
+		return /* @__PURE__ */ jsx("li", {
+			className: "dsq-dbg",
+			children: /* @__PURE__ */ jsxs("details", { children: [/* @__PURE__ */ jsxs("summary", { children: [/* @__PURE__ */ jsx("span", {
+				className: "dsq-ev-time",
+				children: formatClock$1(r.at)
+			}), /* @__PURE__ */ jsx("span", { children: "Settings this check used" })] }), /* @__PURE__ */ jsx("div", {
+				className: "dsq-dbg-body",
+				children: /* @__PURE__ */ jsx("pre", { children: JSON.stringify(settings, null, 2) })
+			})] })
+		});
+	}
+	return /* @__PURE__ */ jsxs("li", {
+		className: "dsq-dbg dsq-dbg-decision",
+		children: [/* @__PURE__ */ jsx("span", {
+			className: "dsq-ev-time",
+			children: formatClock$1(r.at)
+		}), /* @__PURE__ */ jsx("span", {
+			className: "dsq-warn",
+			children: String(r.reason ?? r.kind)
+		})]
+	});
+}
 // src/LogsPage.tsx
 var OUTCOME = {
 	acted: {
@@ -1326,6 +1548,13 @@ function LogsPage() {
 					})
 				]
 			}),
+			data?.debug && /* @__PURE__ */ jsx(DebugPanel, {
+				state: data.debug,
+				onChange: (debug) => setData((d) => d ? {
+					...d,
+					debug
+				} : d)
+			}),
 			error && /* @__PURE__ */ jsx(ErrorNotice, {
 				message: error,
 				variant: "inline"
@@ -1371,6 +1600,7 @@ function LogsPage() {
 function CheckRow({ check, showSquad }) {
 	const [open, setOpen] = useState(false);
 	const o = OUTCOME[check.outcome] ?? OUTCOME.idle;
+	const debugged = check.events.some((e) => e.kind === "debug");
 	return /* @__PURE__ */ jsx("li", {
 		className: `dsq-log is-${check.outcome}`,
 		children: /* @__PURE__ */ jsxs("details", {
@@ -1397,6 +1627,11 @@ function CheckRow({ check, showSquad }) {
 					className: "dsq-log-sum",
 					children: headline(check)
 				}),
+				debugged && /* @__PURE__ */ jsx("span", {
+					className: "dsq-log-debug",
+					title: "This check ran in debug mode",
+					children: "debug"
+				}),
 				/* @__PURE__ */ jsxs("span", {
 					className: "dsq-log-dur",
 					children: [check.trigger && check.trigger !== "scheduled" ? `${check.trigger} · ` : "", formatMs(check.duration_ms)]
@@ -1408,6 +1643,7 @@ function CheckRow({ check, showSquad }) {
 function groupByMember(events) {
 	const groups = [];
 	for (const e of events) {
+		if (e.kind === "debug") continue;
 		let g = groups.find((x) => x.member === e.member);
 		if (!g) {
 			g = {
@@ -1424,10 +1660,34 @@ function groupByMember(events) {
 }
 function CheckDetail({ check }) {
 	const [copied, setCopied] = useState(false);
+	const [debug, setDebug] = useState(null);
+	const [debugError, setDebugError] = useState(null);
+	const debugEvents = check.events.filter((e) => e.kind === "debug");
+	const debugWritten = debugEvents.some((e) => e.ok);
+	const debugFailed = debugEvents.find((e) => e.ok === false);
+	useEffect(() => {
+		if (!debugWritten) return;
+		const end = check.ts + (check.duration_ms ?? 6e4) / 1e3;
+		squadApi.debugLog(check.squad_id, check.ts, end).then(setDebug, (e) => setDebugError(e.message));
+	}, [
+		check.squad_id,
+		check.ts,
+		check.duration_ms,
+		debugWritten
+	]);
 	const groups = groupByMember(check.events);
+	for (const r of debug?.records ?? []) if (!groups.some((g) => g.member === r.member)) groups.push({
+		member: r.member,
+		events: [],
+		end: null
+	});
 	async function copy() {
 		try {
-			await navigator.clipboard.writeText(JSON.stringify(check, null, 2));
+			const full = debug ? {
+				...check,
+				debug: debug.records
+			} : check;
+			await navigator.clipboard.writeText(JSON.stringify(full, null, 2));
 			setCopied(true);
 			window.setTimeout(() => setCopied(false), 1500);
 		} catch {
@@ -1447,6 +1707,26 @@ function CheckDetail({ check }) {
 			!check.has_events && /* @__PURE__ */ jsx("p", {
 				className: "dsq-hint",
 				children: "No event details for this check. Checks from before Delivery Squad 1.4 did not log their GitHub calls."
+			}),
+			debugFailed && /* @__PURE__ */ jsxs("p", {
+				className: "dsq-hint dsq-warn",
+				children: ["Debug mode was on, but this check could not write its debug file: ", debugFailed.result]
+			}),
+			debugError && /* @__PURE__ */ jsxs("p", {
+				className: "dsq-err",
+				children: ["Could not load the debug records: ", debugError]
+			}),
+			debugWritten && !debug && !debugError && /* @__PURE__ */ jsx("p", {
+				className: "dsq-hint",
+				children: "Loading debug records…"
+			}),
+			debug && debug.records.length === 0 && /* @__PURE__ */ jsx("p", {
+				className: "dsq-hint",
+				children: "No debug records were found for this check. They are kept for 3 days."
+			}),
+			debug?.cut && /* @__PURE__ */ jsx("p", {
+				className: "dsq-hint dsq-warn",
+				children: "This check wrote more debug records than the page shows at once; the rest are in the debug file."
 			}),
 			check.truncated && /* @__PURE__ */ jsx("p", {
 				className: "dsq-hint dsq-warn",
@@ -1471,7 +1751,7 @@ function CheckDetail({ check }) {
 							children: g.end.detail
 						})
 					]
-				}), g.events.length > 0 && /* @__PURE__ */ jsx("ul", {
+				}), debug && debug.records.some((r) => r.member === g.member) ? /* @__PURE__ */ jsx(DebugRecords, { records: debug.records.filter((r) => r.member === g.member) }) : g.events.length > 0 && /* @__PURE__ */ jsx("ul", {
 					className: "dsq-ev-list",
 					children: g.events.map((e, i) => /* @__PURE__ */ jsx(EventLine, { event: e }, i))
 				})]
@@ -1486,7 +1766,7 @@ function CheckDetail({ check }) {
 					children: [
 						/* @__PURE__ */ jsx(Copy, { size: 13 }),
 						" ",
-						copied ? "Copied" : "Copy check"
+						copied ? "Copied" : debug ? "Copy check with debug records" : "Copy check"
 					]
 				})]
 			})
@@ -1808,13 +2088,13 @@ var css = `
 .dsq-logs-more{display:flex;justify-content:center;padding-top:4px}
 .dsq-log-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;border:1px solid var(--border,#d0d7de);border-radius:10px;overflow:hidden;background:var(--card,transparent)}
 .dsq-log+.dsq-log{border-top:1px solid var(--border,#d0d7de)}
-.dsq-log summary{display:flex;align-items:center;gap:10px;padding:8px 12px;cursor:pointer;font-size:13px;list-style:none;color:var(--text,#1f2328)}
-.dsq-log summary::-webkit-details-marker{display:none}
-.dsq-log summary:hover{background:var(--bg-accent,#f6f8fa)}
+.dsq-log>details>summary{display:flex;align-items:center;gap:10px;padding:8px 12px;cursor:pointer;font-size:13px;list-style:none;color:var(--text,#1f2328)}
+.dsq-log>details>summary::-webkit-details-marker{display:none}
+.dsq-log>details>summary:hover{background:var(--bg-accent,#f6f8fa)}
 .dsq-log.is-failed{box-shadow:inset 3px 0 0 var(--danger,#cf222e)}
 .dsq-log.is-acted{box-shadow:inset 3px 0 0 var(--ok,#1a7f37)}
 .dsq-log-caret{flex:none;color:var(--muted,#656d76);transition:transform .12s}
-.dsq-log details[open] .dsq-log-caret{transform:rotate(90deg)}
+.dsq-log>details[open] .dsq-log-caret{transform:rotate(90deg)}
 .dsq-log-time{flex:none;width:150px;font-variant-numeric:tabular-nums;font-size:12px;color:var(--muted,#656d76)}
 .dsq-log-squad{flex:none;max-width:180px;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dsq-log-sum{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1839,7 +2119,28 @@ var css = `
 .dsq-about h2{margin:0;font-size:20px}
 .dsq-about-version{margin:0;font-size:13px;font-variant-numeric:tabular-nums;color:var(--muted,#656d76)}
 .dsq-about-desc{margin:8px 0 0;max-width:560px;font-size:13px;line-height:1.55}
-@media (max-width:720px){.dsq-more-body{grid-template-columns:1fr}.dsq-more-nav{flex-direction:row;position:static;overflow-x:auto}.dsq-more-item{width:auto}.dsq-log-time{width:auto}.dsq-log summary{flex-wrap:wrap}.dsq-ev{grid-template-columns:auto 1fr}.dsq-ev-time,.dsq-ev-ms{display:none}}
+.dsq-debug-panel{display:flex;align-items:flex-start;gap:10px;padding:12px;border:1px solid var(--border,#d0d7de);border-radius:10px;background:var(--bg-accent,#f6f8fa);color:var(--text,#1f2328);font-size:13px}
+.dsq-debug-panel>svg{flex:none;margin-top:2px;color:var(--muted,#656d76)}
+.dsq-debug-panel.is-on{border-color:color-mix(in srgb,var(--warn,#9a6700) 55%,var(--border,#d0d7de));background:color-mix(in srgb,var(--warn,#9a6700) 8%,var(--bg-accent,#f6f8fa))}
+.dsq-debug-panel.is-on>svg{color:var(--warn,#9a6700)}
+.dsq-debug-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;line-height:1.45}
+.dsq-debug-panel button{flex:none;display:inline-flex;align-items:center;gap:6px}
+.dsq-log-debug{flex:none;font-size:10px;text-transform:uppercase;letter-spacing:.05em;padding:1px 6px;border-radius:999px;color:var(--warn,#9a6700);border:1px solid color-mix(in srgb,var(--warn,#9a6700) 50%,transparent)}
+.dsq-debug-flag{background:transparent;cursor:pointer;font:inherit;font-size:10px;padding:3px 8px}
+.dsq-dbg-list{list-style:none;margin:0;padding:0;border-left:2px solid color-mix(in srgb,var(--warn,#9a6700) 45%,var(--border,#d0d7de));margin-left:4px}
+.dsq-dbg{font-size:12px;padding:3px 0 3px 10px}
+.dsq-dbg.is-failed{background:color-mix(in srgb,var(--danger,#cf222e) 7%,transparent)}
+.dsq-dbg-decision{display:grid;grid-template-columns:92px auto minmax(0,1fr);gap:8px;align-items:baseline}
+.dsq-dbg-main{display:flex;flex-direction:column;gap:2px;min-width:0;overflow-wrap:anywhere}
+.dsq-dbg-facts{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.dsq-page .dsq-dbg-facts code{font-size:10px;padding:0 5px}
+.dsq-dbg summary{display:grid;grid-template-columns:92px minmax(0,1fr) auto;gap:8px;align-items:baseline;cursor:pointer;list-style:none}
+.dsq-dbg summary::-webkit-details-marker{display:none}
+.dsq-page code.dsq-dbg-cmd{font-size:11px;overflow-wrap:anywhere;white-space:normal}
+.dsq-dbg-body{display:flex;flex-direction:column;gap:4px;padding:6px 0 6px 100px}
+.dsq-dbg-label{font-size:11px;font-weight:600;color:var(--muted,#656d76)}
+.dsq-dbg-body pre{margin:0;max-height:360px;overflow:auto;padding:8px 10px;border-radius:6px;background:var(--bg,#fff);color:var(--text,#1f2328);border:1px solid var(--border,#d0d7de);font-size:11px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;font-family:${mono}}
+@media (max-width:720px){.dsq-more-body{grid-template-columns:1fr}.dsq-more-nav{flex-direction:row;position:static;overflow-x:auto}.dsq-more-item{width:auto}.dsq-log-time{width:auto}.dsq-log summary{flex-wrap:wrap}.dsq-ev{grid-template-columns:auto 1fr}.dsq-ev-time,.dsq-ev-ms{display:none}.dsq-dbg-decision,.dsq-dbg summary{grid-template-columns:auto 1fr}.dsq-dbg-body{padding-left:0}}
 @media (max-width:560px){.dsq-form{grid-template-columns:1fr}.dsq-steps li{min-width:100%}}
 `;
 // src/LinesPage.tsx
@@ -2019,15 +2320,25 @@ function LinesPage() {
 					}),
 					/* @__PURE__ */ jsxs("div", {
 						className: "dsq-actions",
-						children: [/* @__PURE__ */ jsxs(Btn, {
-							onClick: () => setView({ kind: "more" }),
-							title: "Logs and other advanced pages",
-							children: [/* @__PURE__ */ jsx(Ellipsis, { size: 14 }), " More"]
-						}), state.lines.length > 0 && /* @__PURE__ */ jsxs(Btn, {
-							primary: true,
-							onClick: () => setView({ kind: "create" }),
-							children: [/* @__PURE__ */ jsx(Plus, { size: 14 }), " New squad"]
-						})]
+						children: [
+							state.debug?.on && /* @__PURE__ */ jsx("button", {
+								type: "button",
+								className: "dsq-log-debug dsq-debug-flag",
+								onClick: () => setView({ kind: "more" }),
+								title: `Debug mode is on${state.debug.until ? ` until ${formatTime(state.debug.until)}` : ""}. Turn it off in More > Logs.`,
+								children: "Debug on"
+							}),
+							/* @__PURE__ */ jsxs(Btn, {
+								onClick: () => setView({ kind: "more" }),
+								title: "Logs and other advanced pages",
+								children: [/* @__PURE__ */ jsx(Ellipsis, { size: 14 }), " More"]
+							}),
+							state.lines.length > 0 && /* @__PURE__ */ jsxs(Btn, {
+								primary: true,
+								onClick: () => setView({ kind: "create" }),
+								children: [/* @__PURE__ */ jsx(Plus, { size: 14 }), " New squad"]
+							})
+						]
 					})
 				]
 			}),

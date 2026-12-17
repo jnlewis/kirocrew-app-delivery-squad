@@ -189,18 +189,24 @@ def tick_issues(ctx, cfg: Cfg, issues: list[dict], events: list[str]) -> None:
         n = issue["number"]
         labels = squad.labels_of(issue)
         state = squad.state_of(labels, squad.ISSUE_STATES)
+        facts = squad.facts(issue)
+        item = f"#{n}"
         if state not in (squad.I_READY, squad.I_PLAN, squad.I_WAIT, squad.I_BUILD):
+            squad.decide(item, "skip", f"labelled `{state}`: not a developer stage" if state else
+                         "no squad stage label yet: the analyst picks it up first", **facts)
             continue  # the analyst's, finished, or stopped
 
         cs = squad.comments(repo, n) if issue.get("comments") else []
         human = squad.latest(cs, lambda c: squad.is_stage_comment(cfg, c))
         if human and squad.first_line(human).startswith("/stop"):
+            squad.decide(item, "act", "an approver wrote /stop: stopping", **facts)
             squad.set_label(cfg, repo, n, labels, squad.I_STOP, squad.ISSUE_STATES)
             events.append(f"#{n} stopped")
             continue
         session = session_for(cfg, n)
 
         if state == squad.I_READY:
+            squad.decide(item, "act", "user stories ready: asking the developer for a plan", **facts)
             squad.set_label(cfg, repo, n, labels, squad.I_PLAN, squad.ISSUE_STATES)
             squad.send(ctx, cfg, session, plan_prompt(cfg, n, issue["title"]))
             events.append(f"#{n} user stories ready, planning")
@@ -208,8 +214,11 @@ def tick_issues(ctx, cfg: Cfg, issues: list[dict], events: list[str]) -> None:
         elif state == squad.I_PLAN:
             plan = squad.latest(cs, lambda c: squad.PLAN_MARK in squad.body(c))
             if plan and (human is None or plan["created_at"] > human["created_at"]):
+                squad.decide(item, "act", "plan posted: waiting for an approver's /approve", **facts)
                 squad.set_label(cfg, repo, n, labels, squad.I_WAIT, squad.ISSUE_STATES)
                 events.append(f"#{n} plan posted, waiting for /approve")
+            else:
+                squad.decide(item, "wait", "planning: no plan comment newer than the last approver comment yet", **facts)
 
         elif state == squad.I_WAIT:
             plan = squad.latest(cs, lambda c: squad.PLAN_MARK in squad.body(c))
@@ -217,7 +226,10 @@ def tick_issues(ctx, cfg: Cfg, issues: list[dict], events: list[str]) -> None:
             if cfg.auto_build and plan_is_latest:
                 # Approval is bypassed: the latest plan with no newer feedback goes to build.
                 if building >= cfg.max_builds:
+                    squad.decide(item, "wait", f"ready to build, but {building} of {cfg.max_builds} "
+                                 "builds are running: queued until one opens its PR", **facts)
                     continue  # queued until a running build opens its PR
+                squad.decide(item, "act", "plan is the latest comment and approval is bypassed: building", **facts)
                 squad.set_label(cfg, repo, n, labels, squad.I_BUILD, squad.ISSUE_STATES)
                 announce_build(cfg, n)
                 building += 1
@@ -227,16 +239,23 @@ def tick_issues(ctx, cfg: Cfg, issues: list[dict], events: list[str]) -> None:
             if squad.recent(cfg, plan) and plan_is_latest:
                 events.append(f"#{n} plan posted, waiting for /approve")  # agent moved the label
             if not (human and plan and human["created_at"] > plan["created_at"]):
+                squad.decide(item, "wait", "waiting for an approver to reply /approve or give feedback "
+                             f"(approvers: {', '.join(sorted(cfg.approvers))})" if plan else
+                             "awaiting approval, but no plan comment was found", **facts)
                 continue
             if squad.first_line(human).startswith("/approve"):
                 if building >= cfg.max_builds:
+                    squad.decide(item, "wait", f"approved, but {building} of {cfg.max_builds} builds "
+                                 "are running: queued until one opens its PR", **facts)
                     continue  # approved; queued until a running build opens its PR
+                squad.decide(item, "act", f"@{(human.get('user') or {}).get('login')} approved: building", **facts)
                 squad.set_label(cfg, repo, n, labels, squad.I_BUILD, squad.ISSUE_STATES)
                 announce_build(cfg, n)
                 building += 1
                 squad.send(ctx, cfg, session, build_prompt(cfg, n))
                 events.append(f"#{n} approved, building")
             else:
+                squad.decide(item, "act", "approver feedback newer than the plan: revising the plan", **facts)
                 squad.set_label(cfg, repo, n, labels, squad.I_PLAN, squad.ISSUE_STATES)
                 squad.send(ctx, cfg, session, feedback_prompt(cfg, n, squad.body(human)))
                 events.append(f"#{n} feedback received, revising plan")
@@ -244,9 +263,12 @@ def tick_issues(ctx, cfg: Cfg, issues: list[dict], events: list[str]) -> None:
         elif state == squad.I_BUILD:
             found = open_agent_pr(cfg, n)
             if found:
+                squad.decide(item, "act", f"build opened {found[0]}#{found[1]}: moving to PR open", **facts)
                 squad.set_label(cfg, repo, n, labels, squad.I_PR, squad.ISSUE_STATES)
                 building -= 1
                 events.append(f"#{n} PR {found[0]}#{found[1]} opened")
+            else:
+                squad.decide(item, "wait", f"building: no open PR from branch agent/issue-{n} yet", **facts)
 
 
 def tick_prs(ctx, cfg: Cfg, events: list[str], issues_in_scope: set[int]) -> None:
@@ -254,18 +276,28 @@ def tick_prs(ctx, cfg: Cfg, events: list[str], issues_in_scope: set[int]) -> Non
         tag = "" if repo == cfg.issue_repo else f"{repo} "
         for pr in squad.gh(f"repos/{repo}/pulls?state=open&per_page=100") or []:
             m = squad.BRANCH_RE.match((pr.get("head") or {}).get("ref", ""))
+            facts = squad.facts(pr)
+            item = f"{tag}PR #{pr['number']}"
             if not m:
+                squad.decide(item, "skip", f"branch `{(pr.get('head') or {}).get('ref', '')}` is not a squad "
+                             "branch (agent/issue-N)", **facts)
                 continue
             n, p = int(m.group(1)), pr["number"]
             labels = squad.labels_of(pr)
             state = squad.state_of(labels, squad.PR_STATES)
             if not squad.in_scope(cfg, pr):
                 if not (state is None and n in issues_in_scope):
+                    squad.decide(item, "skip", f"no `{squad.SQUAD_LABEL}` label: someone took it over or it was "
+                                 "never labelled (label filter is on)", **facts)
                     continue  # not the squad's: someone took it over or it was never labelled
                 # A new PR for one of the squad's issues: label it so the reviewer sees it.
                 squad.add_label(repo, p, squad.SQUAD_LABEL)
                 labels = labels | {squad.SQUAD_LABEL}
 
+            squad.decide(item, "act" if state in (None, squad.P_CHANGES) else "wait",
+                         {None: "new squad PR: queueing it for review",
+                          squad.P_CHANGES: "reviewer asked for changes: the developer answers"}.get(
+                             state, f"labelled `{state}`: checking for the developer's reply or the next step"), **facts)
             if state is None:
                 squad.set_label(cfg, repo, p, labels, squad.P_NEEDS, squad.PR_STATES)
                 events.append(f"{tag}PR #{p} queued for review")

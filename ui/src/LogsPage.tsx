@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronRight, Copy, MessageSquare, RefreshCw, ScrollText, Search } from 'lucide-react'
 import { Badge, Btn, ContentSkeleton, EmptyState, ErrorNotice, Input } from '@kirocrew/app-sdk/ui'
-import { squadApi, type CheckOutcome, type LogCheck, type LogEvent, type LogShow, type LogsResponse } from './api'
+import { squadApi, type CheckOutcome, type DebugRecord, type LogCheck, type LogEvent, type LogShow, type LogsResponse } from './api'
+import { DebugPanel, DebugRecords } from './DebugView'
 
 const OUTCOME: Record<CheckOutcome, { label: string; variant: 'ok' | 'err' | 'muted' }> = {
   acted: { label: 'Acted', variant: 'ok' },
@@ -144,6 +145,8 @@ export default function LogsPage() {
         </label>
       </div>
 
+      {data?.debug && <DebugPanel state={data.debug} onChange={(debug) => setData((d) => (d ? { ...d, debug } : d))} />}
+
       {error && <ErrorNotice message={error} variant="inline" />}
       {!data && !error && <ContentSkeleton rows={6} />}
 
@@ -180,6 +183,7 @@ export default function LogsPage() {
 function CheckRow({ check, showSquad }: { check: LogCheck; showSquad: boolean }) {
   const [open, setOpen] = useState(false)
   const o = OUTCOME[check.outcome] ?? OUTCOME.idle
+  const debugged = check.events.some((e) => e.kind === 'debug')
   return (
     <li className={`dsq-log is-${check.outcome}`}>
       <details onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
@@ -189,6 +193,7 @@ function CheckRow({ check, showSquad }: { check: LogCheck; showSquad: boolean })
           <Badge variant={o.variant}>{o.label}</Badge>
           {showSquad && <span className="dsq-log-squad">{check.squad_name}</span>}
           <span className="dsq-log-sum">{headline(check)}</span>
+          {debugged && <span className="dsq-log-debug" title="This check ran in debug mode">debug</span>}
           <span className="dsq-log-dur">
             {check.trigger && check.trigger !== 'scheduled' ? `${check.trigger} · ` : ''}{formatMs(check.duration_ms)}
           </span>
@@ -208,6 +213,7 @@ interface MemberGroup {
 function groupByMember(events: LogEvent[]): MemberGroup[] {
   const groups: MemberGroup[] = []
   for (const e of events) {
+    if (e.kind === 'debug') continue
     let g = groups.find((x) => x.member === e.member)
     if (!g) {
       g = { member: e.member, events: [], end: null }
@@ -221,11 +227,27 @@ function groupByMember(events: LogEvent[]): MemberGroup[] {
 
 function CheckDetail({ check }: { check: LogCheck }) {
   const [copied, setCopied] = useState(false)
+  const [debug, setDebug] = useState<{ records: DebugRecord[]; cut: boolean } | null>(null)
+  const [debugError, setDebugError] = useState<string | null>(null)
+  const debugEvents = check.events.filter((e) => e.kind === 'debug')
+  const debugWritten = debugEvents.some((e) => e.ok)
+  const debugFailed = debugEvents.find((e) => e.ok === false)
+
+  useEffect(() => {
+    if (!debugWritten) return
+    const end = check.ts + (check.duration_ms ?? 60_000) / 1000
+    squadApi.debugLog(check.squad_id, check.ts, end).then(setDebug, (e) => setDebugError((e as Error).message))
+  }, [check.squad_id, check.ts, check.duration_ms, debugWritten])
+
   const groups = groupByMember(check.events)
+  for (const r of debug?.records ?? []) {
+    if (!groups.some((g) => g.member === r.member)) groups.push({ member: r.member, events: [], end: null })
+  }
 
   async function copy() {
     try {
-      await navigator.clipboard.writeText(JSON.stringify(check, null, 2))
+      const full = debug ? { ...check, debug: debug.records } : check
+      await navigator.clipboard.writeText(JSON.stringify(full, null, 2))
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1500)
     } catch {
@@ -250,6 +272,15 @@ function CheckDetail({ check }: { check: LogCheck }) {
       {!check.has_events && (
         <p className="dsq-hint">No event details for this check. Checks from before Delivery Squad 1.4 did not log their GitHub calls.</p>
       )}
+      {debugFailed && (
+        <p className="dsq-hint dsq-warn">Debug mode was on, but this check could not write its debug file: {debugFailed.result}</p>
+      )}
+      {debugError && <p className="dsq-err">Could not load the debug records: {debugError}</p>}
+      {debugWritten && !debug && !debugError && <p className="dsq-hint">Loading debug records…</p>}
+      {debug && debug.records.length === 0 && (
+        <p className="dsq-hint">No debug records were found for this check. They are kept for 3 days.</p>
+      )}
+      {debug?.cut && <p className="dsq-hint dsq-warn">This check wrote more debug records than the page shows at once; the rest are in the debug file.</p>}
       {check.truncated && (
         <p className="dsq-hint dsq-warn">This check printed more than Kiro Crew keeps for one run, so its earliest events are missing.</p>
       )}
@@ -261,16 +292,18 @@ function CheckDetail({ check }: { check: LogCheck }) {
             {g.end?.ms !== undefined && <span className="dsq-hint">{formatMs(g.end.ms)}</span>}
             {g.end?.detail && <span className="dsq-log-detail">{g.end.detail}</span>}
           </div>
-          {g.events.length > 0 && (
-            <ul className="dsq-ev-list">
-              {g.events.map((e, i) => <EventLine key={i} event={e} />)}
-            </ul>
-          )}
+          {debug && debug.records.some((r) => r.member === g.member)
+            ? <DebugRecords records={debug.records.filter((r) => r.member === g.member)} />
+            : g.events.length > 0 && (
+              <ul className="dsq-ev-list">
+                {g.events.map((e, i) => <EventLine key={i} event={e} />)}
+              </ul>
+            )}
         </div>
       ))}
       <div className="dsq-log-foot">
         <span className="dsq-hint dsq-mono">run {check.run_id || 'unknown'}</span>
-        <Btn onClick={() => void copy()}><Copy size={13} /> {copied ? 'Copied' : 'Copy check'}</Btn>
+        <Btn onClick={() => void copy()}><Copy size={13} /> {copied ? 'Copied' : debug ? 'Copy check with debug records' : 'Copy check'}</Btn>
       </div>
     </div>
   )

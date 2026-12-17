@@ -83,27 +83,38 @@ def run(ctx) -> None:
         n = issue["number"]
         labels = squad.labels_of(issue)
         state = squad.state_of(labels, squad.ISSUE_STATES)
+        facts = squad.facts(issue)
         if state not in (None, squad.I_ANALYZE):
+            squad.decide(f"#{n}", "skip", f"labelled `{state}`: past the analyst's stage, or stopped", **facts)
             continue  # past the analyst, or stopped
-        if state is None and (issue.get("user") or {}).get("login") not in cfg.approvers:
+        author = (issue.get("user") or {}).get("login")
+        if state is None and author not in cfg.approvers:
+            squad.decide(f"#{n}", "skip", f"opened by @{author}, who is not an approver "
+                         f"({', '.join(sorted(cfg.approvers))}); only approvers' issues start work", **facts)
             continue  # only approvers' issues start work
 
         cs = squad.comments(cfg.issue_repo, n) if issue.get("comments") else []
         stage = squad.latest(cs, lambda c: squad.is_stage_comment(cfg, c))
         if stage and squad.first_line(stage).startswith("/stop"):
+            squad.decide(f"#{n}", "act", "an approver wrote /stop: stopping", **facts)
             squad.set_label(cfg, cfg.issue_repo, n, labels, squad.I_STOP, squad.ISSUE_STATES)
             events.append(f"#{n} stopped")
             continue
 
         if state is None:
+            squad.decide(f"#{n}", "act", "new issue from an approver with no squad label yet: starting analysis", **facts)
             squad.set_label(cfg, cfg.issue_repo, n, labels, squad.I_ANALYZE, squad.ISSUE_STATES)
             squad.send(ctx, cfg, session_for(cfg, n), analysis_prompt(cfg, n, issue["title"]))
             events.append(f"#{n} new issue, analysing")
         else:
             stories = squad.latest(cs, lambda c: squad.STORIES_MARK in squad.body(c))
             if stories and (stage is None or stories["created_at"] > stage["created_at"]):
+                squad.decide(f"#{n}", "act", "user stories posted: handing to the developer", **facts)
                 squad.set_label(cfg, cfg.issue_repo, n, labels, squad.I_READY, squad.ISSUE_STATES)
                 events.append(f"#{n} user stories posted, ready for the developer")
+            else:
+                squad.decide(f"#{n}", "wait", "analysis in progress: no user stories comment newer than "
+                             "the last approver comment yet", **facts)
 
     squad.handle_mentions(ctx, cfg, "analyst", cfg.issue_repo, squad.live_issue_numbers(issues),
                           lambda n: session_for(cfg, n), events)

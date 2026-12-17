@@ -359,6 +359,12 @@ def _part(line: dict[str, Any], role: str) -> dict[str, Any]:
     return msg
 
 
-def script_message(line: dict[str, Any]) -> str:
-    """The job message line_tick.py reads: each persona's own message."""
-    return json.dumps({role: _part(line, role) for role in ROLES}, sort_keys=True)
+def script_message(line: dict[str, Any], debug: dict[str, Any] | None = None) -> str:
+    """The job message line_tick.py reads: each persona's own message.
+
+    *debug* (see backend/debug.py) is added to every part while debug mode is on."""
+    parts = {role: _part(line, role) for role in ROLES}
+    if debug:
+        for part in parts.values():
+            part["debug"] = debug
+    return json.dumps(parts, sort_keys=True)

@@ -1230,3 +1230,136 @@ def test_about_route_is_registered():
     from backend.hooks import register_routes
 
     assert "/about" in {r.path for r in register_routes(SimpleNamespace())}
+
+
+# ── debug mode ───────────────────────────────────────────────────────────────
+
+
+def _debug_records(folder):
+    return [json.loads(l) for f in sorted(Path(folder).glob("*.jsonl")) for l in f.read_text().splitlines()]
+
+
+def test_debug_mode_explains_every_issue_the_analyst_skips(monkeypatch, tmp_path, capsys):
+    from kiro_crew.cron_script import Report
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("x")  # the first folder cannot be created, so the fallback is used
+    pr_row = {**_issue(1, ["Delivery Squad"]), "pull_request": {}}
+    fake = FakeGitHub([pr_row, _issue(2), _issue(3, ["Delivery Squad"], author="stranger"),
+                       _issue(4, ["Delivery Squad", "agent: pr-open"]), _issue(5, ["Delivery Squad"])])
+    spec = {"until": time.time() + 60, "dirs": [str(blocker / "sub"), str(tmp_path / "dbg")]}
+    an, ctx = _persona("gh_analyst", fake, monkeypatch, require_label=True, debug=spec)
+    with pytest.raises(Report):
+        an.run(ctx)
+    rows = _debug_records(tmp_path / "dbg")
+    assert rows[0]["kind"] == "config" and rows[0]["approvers"] == ["me"] and rows[0]["require_label"] is True
+    why = {r["item"]: (r["action"], r["reason"]) for r in rows if r["kind"] == "decision"}
+    assert why["#1"][0] == "skip" and "pull request" in why["#1"][1]
+    assert why["#2"][0] == "skip" and "label filter is on" in why["#2"][1]
+    assert why["#3"][0] == "skip" and "@stranger, who is not an approver (me)" in why["#3"][1]
+    assert why["#4"][0] == "skip" and "agent: pr-open" in why["#4"][1]
+    assert why["#5"][0] == "act"
+    assert any(r["kind"] == "session" and "issue #5" in r["prompt"] for r in rows)
+    assert all(r["member"] == "analyst" for r in rows)
+    ok = [e for e in events_mod.parse_events(capsys.readouterr().out) if e["kind"] == "debug"]
+    assert ok and ok[0]["ok"] is True and ok[0]["result"].startswith(str(tmp_path / "dbg"))
+
+
+def test_debug_mode_records_the_gh_command_and_whole_response(monkeypatch, tmp_path):
+    from workers import squad_common as squad
+
+    monkeypatch.setattr(squad, "_gh_bin", lambda: "/opt/bin/gh")
+    body = json.dumps([{"number": i, "title": "x" * 50} for i in range(30)])
+    monkeypatch.setattr(squad.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout=body, stderr=""))
+    squad._open_debug({"until": time.time() + 60, "dirs": [str(tmp_path)]})
+    try:
+        squad.gh("repos/me/api/issues?state=open&per_page=100")
+        squad.gh("-X", "POST", "repos/me/api/issues/3/comments", data={"body": "full text"})
+    finally:
+        squad._open_debug(None)
+    rows = [r for r in _debug_records(tmp_path) if r["kind"] == "gh"]
+    assert rows[0]["command"] == "gh api 'repos/me/api/issues?state=open&per_page=100'"
+    assert rows[0]["stdout"] == body and rows[0]["exit"] == 0
+    assert rows[1]["command"] == "gh api -X POST repos/me/api/issues/3/comments --input -"
+    assert rows[1]["input"] == {"body": "full text"}
+
+
+def test_debug_mode_off_or_expired_writes_nothing(monkeypatch, tmp_path, capsys):
+    from workers import squad_common as squad
+
+    squad._open_debug({"until": time.time() - 1, "dirs": [str(tmp_path)]})
+    squad.debug("decision", item="#1")
+    assert not squad.debug_on() and list(tmp_path.iterdir()) == []
+    assert "DSQ-EVENT" not in capsys.readouterr().out
+
+
+def test_debug_mode_reports_when_no_folder_is_writable(tmp_path, capsys):
+    from workers import squad_common as squad
+
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    squad._open_debug({"until": time.time() + 60, "dirs": [str(blocker / "a")]})
+    assert not squad.debug_on()
+    ev = [e for e in events_mod.parse_events(capsys.readouterr().out) if e["kind"] == "debug"]
+    assert ev[0]["ok"] is False and str(blocker / "a") in ev[0]["result"]
+
+
+def test_debug_toggle_updates_every_schedule_and_expires(ctx, tmp_path):
+    from backend import debug as debug_mod
+
+    ctx.data_dir = str(tmp_path / "data")
+    r = LineService(ctx)
+    a = run(r.create({"line": line()}))["created"]
+    run(r.start({"id": a}))
+    assert all("debug" not in part for part in json.loads(ctx.cron.jobs[0].message).values())
+    on = run(r.debug({"on": True}))
+    assert on["on"] is True and on["hours"] == 24
+    part = json.loads(ctx.cron.jobs[0].message)["developer"]
+    ws = run(r.state())["lines"][0]["workspace"]
+    assert part["debug"]["dirs"] == [str(tmp_path / "data" / "debug" / a), str(Path(ws).expanduser() / ".delivery-squad-debug")]
+    assert part["debug"]["until"] > time.time() + 23 * 3600
+    assert run(r.logs({}))["debug"]["on"] is True
+    off = run(r.debug({"on": False}))
+    assert off["on"] is False and all("debug" not in p for p in json.loads(ctx.cron.jobs[0].message).values())
+    ctx.storage.set("debug", {"until": time.time() - 5})
+    assert debug_mod.state(ctx.storage)["on"] is False
+    with pytest.raises(ValidationError):
+        run(r.debug({"on": "yes"}))
+
+
+def test_debug_log_returns_one_checks_records_and_old_files_are_pruned(ctx, tmp_path):
+    ctx.data_dir = str(tmp_path)
+    r = LineService(ctx)
+    a = run(r.create({"line": line()}))["created"]
+    folder = tmp_path / "debug" / a
+    folder.mkdir(parents=True)
+    now = time.time()
+    day = time.strftime("%Y-%m-%d", time.gmtime(now))
+    rows = [{"t": now - 500, "kind": "decision", "item": "#1"}, {"t": now - 10, "kind": "decision", "item": "#2"},
+            {"t": now - 9, "kind": "gh", "command": "gh api x"}]
+    (folder / f"{day}.jsonl").write_text("\n".join(json.dumps(x) for x in rows) + "\n{broken\n")
+    (folder / "2000-01-01.jsonl").write_text("{}\n")
+    out = run(r.debug_log({"squad": a, "start": now - 12, "end": now - 8}))
+    assert [x.get("item") or x["kind"] for x in out["records"]] == ["#2", "gh"] and out["cut"] is False
+    assert out["records"][0]["at"].endswith("Z")
+    with pytest.raises(ValidationError):
+        run(r.debug_log({"squad": a, "start": "x", "end": 1}))
+    assert run(r.prune_debug()) == 1 and not (folder / "2000-01-01.jsonl").exists()
+
+
+def test_debug_mode_explains_developer_and_reviewer_waits(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Skip
+    spec = {"until": time.time() + 60, "dirs": [str(tmp_path)]}
+    pr = {"number": 10, "title": "Fix", "head": {"ref": "agent/issue-9"}, "user": {"login": "me"},
+          "labels": [{"name": "agent: approved"}], "created_at": "2026-12-01T00:00:00Z"}
+    other = {"number": 6, "title": "Mine", "head": {"ref": "feature/x"}, "user": {"login": "me"}, "labels": []}
+    fake = FakeGitHub([_issue(9, ["agent: pr-open"])], prs=[pr, other])
+    dev, dctx = _persona("gh_developer", fake, monkeypatch, debug=spec)
+    with pytest.raises(Skip):
+        dev.run(dctx)
+    rev, rctx = _persona("gh_reviewer", fake, monkeypatch, debug=spec)
+    with pytest.raises(Skip):
+        rev.run(rctx)
+    why = {(r["member"], r["item"]): (r["action"], r["reason"]) for r in _debug_records(tmp_path) if r["kind"] == "decision"}
+    assert why[("developer", "#9")] == ("skip", "labelled `agent: pr-open`: not a developer stage")
+    assert why[("developer", "me/api PR #6")][0] == "skip" and "not a squad branch" in why[("developer", "me/api PR #6")][1]
+    assert why[("reviewer", "me/api PR #10")] == ("wait", "approved: waiting for a human to merge (auto-merge is off)")

@@ -59,6 +59,7 @@ export interface State {
   schedule_error: string | null
   defaults: Record<Role, Engineer> & { interval_secs: number; workspace_root: string }
   server_time: string
+  debug?: DebugState
   created?: string
 }
 
@@ -177,6 +178,41 @@ export interface LogsQuery {
   before?: number | null
 }
 
+/** Debug mode (More > Logs): full records of each check while it is on. */
+export interface DebugState {
+  on: boolean
+  until: string | null
+  hours: number
+  keep_days: number
+}
+
+/** One record a member wrote to the debug file during a check. */
+export interface DebugRecord {
+  t: number
+  at: string
+  kind: 'config' | 'gh' | 'decision' | 'session' | 'limit' | string
+  member: string
+  // kind "gh"
+  command?: string
+  input?: unknown
+  exit?: number | null
+  ms?: number
+  stdout?: string
+  stderr?: string
+  // kind "decision"
+  item?: string
+  action?: 'act' | 'wait' | 'skip'
+  reason?: string
+  title?: string
+  author?: string
+  labels?: string[]
+  comment?: string
+  // kind "session"
+  session?: string
+  prompt?: string
+  [key: string]: unknown
+}
+
 export interface LogsResponse {
   checks: LogCheck[]
   next_before: number | null
@@ -184,6 +220,7 @@ export interface LogsResponse {
   total: number
   keep_days: number
   squads: { id: string; name: string }[]
+  debug: DebugState
 }
 
 /** The More > About page, read from the installed app manifest. */
@@ -233,6 +270,9 @@ export const squadApi = {
   errors: (id: string) => post<ErrorLog>('errors', { id }),
   logs: (query: LogsQuery) => post<LogsResponse>('logs', query),
   about: () => post<About>('about'),
+  debug: (on: boolean) => post<DebugState>('debug', { on }),
+  debugLog: (squad: string, start: number, end: number) =>
+    post<{ records: DebugRecord[]; cut: boolean }>('debug_log', { squad, start, end }),
   remove: (id: string) => post<State>('delete', { id }),
   start: (id: string) => post<State>('start', { id }),
   stop: (id: string) => post<State>('stop', { id }),

@@ -198,6 +198,12 @@ export default function LinesPage() {
           <h1>Delivery Squad</h1>
         </div>
         <div className="dsq-actions">
+          {state.debug?.on && (
+            <button type="button" className="dsq-log-debug dsq-debug-flag" onClick={() => setView({ kind: 'more' })}
+              title={`Debug mode is on${state.debug.until ? ` until ${formatTime(state.debug.until)}` : ''}. Turn it off in More > Logs.`}>
+              Debug on
+            </button>
+          )}
           <Btn onClick={() => setView({ kind: 'more' })} title="Logs and other advanced pages"><Ellipsis size={14} /> More</Btn>
           {state.lines.length > 0 && (
             <Btn primary onClick={() => setView({ kind: 'create' })}><Plus size={14} /> New squad</Btn>

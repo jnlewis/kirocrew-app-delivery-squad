@@ -238,27 +238,49 @@ def merge_pr(cfg: Cfg, repo: str, pr: dict, labels: set[str], tag: str, events: 
     return "merged"
 
 
+def _review_step(cfg: Cfg, state: str, review: dict | None, reply: dict | None) -> tuple[str, str]:
+    """Debug mode: what the reviewer will do with a PR in *state*, and why."""
+    if state == squad.P_NEEDS:
+        return "act", "queued for review: starting a review round"
+    if state == squad.P_OK:
+        return ("act", "approved and auto-merge is on: merging") if cfg.auto_merge else \
+            ("wait", "approved: waiting for a human to merge (auto-merge is off)")
+    if state == squad.P_UNDER:
+        if review and (reply is None or review["created_at"] > reply["created_at"]):
+            return "act", "review verdict posted: applying it"
+        return "wait", "review in progress: no verdict comment newer than the developer's last reply"
+    if state == squad.P_HUMAN:
+        return "wait", "handed to a human: the squad does nothing more until someone relabels it"
+    return "wait", f"labelled `{state}`: the developer's turn"
+
+
 def session_for(repo: str, pr: int) -> str:
     return f"{repo.split('/')[1]}-pr-{pr}-review"
 
 
 def tick_repo(ctx, cfg: Cfg, repo: str, events: list[str]) -> None:
     tag = "" if repo == cfg.issue_repo else f"{repo} "
-    prs = squad.scoped(cfg, squad.gh(f"repos/{repo}/pulls?state=open&per_page=100") or [])
+    prs = squad.scoped(cfg, squad.gh(f"repos/{repo}/pulls?state=open&per_page=100") or [], kind=f"{tag}PR #")
     agent_prs = {pr["number"] for pr in prs if squad.BRANCH_RE.match((pr.get("head") or {}).get("ref", ""))}
     for pr in prs:
         m = squad.BRANCH_RE.match((pr.get("head") or {}).get("ref", ""))
+        facts = squad.facts(pr)
+        item = f"{tag}PR #{pr['number']}"
         if not m:
+            squad.decide(item, "skip", f"branch `{(pr.get('head') or {}).get('ref', '')}` is not a squad "
+                         "branch (agent/issue-N)", **facts)
             continue
         n, p = int(m.group(1)), pr["number"]
         labels = squad.labels_of(pr)
         state = squad.state_of(labels, squad.PR_STATES)
         if state is None:
+            squad.decide(item, "skip", "no review stage label yet: the developer queues it first", **facts)
             continue
         cs = squad.comments(repo, p)
 
         human = squad.latest(cs, lambda c: squad.is_approver(cfg, c))
         if state != squad.P_HUMAN and human and squad.first_line(human).startswith("/stop"):
+            squad.decide(item, "act", "an approver wrote /stop: handing to a human", **facts)
             squad.set_label(cfg, repo, p, labels, squad.P_HUMAN, squad.PR_STATES)
             events.append(f"{tag}PR #{p} stopped, needs human")
             continue
@@ -267,6 +289,7 @@ def tick_repo(ctx, cfg: Cfg, repo: str, events: list[str]) -> None:
         review = squad.latest(reviews, lambda c: True)
         reply = squad.latest(cs, lambda c: squad.BUILDER_RE.search(squad.body(c)))
 
+        squad.decide(item, *_review_step(cfg, state, review, reply), **facts)
         if state == squad.P_NEEDS:
             rnd = len(reviews) + 1
             if rnd > cfg.max_rounds:

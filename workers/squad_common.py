@@ -27,7 +27,9 @@ answered once.
 from __future__ import annotations
 
 import json
+import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -140,6 +142,11 @@ class Cfg:
         self.poll = int(c.get("poll_secs", 120))
         self.require_label = c.get("require_label") is True
         _EVENT_CTX["member"] = self.role.lower()
+        _open_debug(c.get("debug"))
+        debug("config", issue_repo=self.issue_repo, code_repos=self.code_repos,
+              approvers=sorted(self.approvers), require_label=self.require_label,
+              auto_build=c.get("auto_build") is True, auto_merge=c.get("auto_merge") is True,
+              poll_secs=self.poll, workspace=self.workspace, gh=shutil.which("gh") or "")
 
 
 # ── GitHub through gh ─────────────────────────────────────────────────────────
@@ -171,6 +178,85 @@ def event(kind: str, **fields) -> None:
         sys.stdout.flush()
     except Exception:
         pass  # logging must never break a check
+
+
+# ── debug mode ────────────────────────────────────────────────────────────────
+#
+# When the owner turns on debug mode (More > Logs), the job message carries
+# {"debug": {"until": <unix time>, "dirs": [...]}}. Until then each member appends
+# full records to <dir>/<UTC date>.jsonl: every gh command with its input and its
+# whole response, each issue and PR it looked at and why it acted or skipped it,
+# and each prompt it sent. The first directory that accepts a write is used.
+
+DEBUG_FIELD_MAX = 200_000
+DEBUG_FILE_MAX = 50 * 1024 * 1024
+_DEBUG: dict = {"path": None, "full": False}
+
+
+def _open_debug(spec) -> None:
+    _DEBUG.update(path=None, full=False)
+    if not isinstance(spec, dict):
+        return
+    until = spec.get("until")
+    if isinstance(until, bool) or not isinstance(until, (int, float)) or time.time() >= until:
+        return
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    problems = []
+    for folder in spec.get("dirs") or []:
+        try:
+            path = Path(str(folder)).expanduser()
+            path.mkdir(parents=True, exist_ok=True, mode=0o700)
+            target = path / f"{day}.jsonl"
+            os.close(os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600))
+        except OSError as exc:
+            problems.append(f"{folder}: {exc.strerror or exc}")
+            continue
+        _DEBUG["path"] = target
+        event("debug", ok=True, result=str(target))
+        return
+    event("debug", ok=False, result=("; ".join(problems) or "no debug folder given")[:600])
+
+
+def debug_on() -> bool:
+    return _DEBUG["path"] is not None
+
+
+def _clip(value):
+    if isinstance(value, str) and len(value) > DEBUG_FIELD_MAX:
+        return value[:DEBUG_FIELD_MAX] + f"\n…[cut: {len(value) - DEBUG_FIELD_MAX} more characters]"
+    return value
+
+
+def debug(kind: str, **fields) -> None:
+    """Append one full record to the debug file, when debug mode is on."""
+    path = _DEBUG["path"]
+    if path is None or _DEBUG["full"]:
+        return
+    record = {"t": round(time.time(), 3), "kind": kind, "member": _EVENT_CTX["member"],
+              **{k: _clip(v) for k, v in fields.items()}}
+    try:
+        if path.stat().st_size > DEBUG_FILE_MAX:
+            _DEBUG["full"] = True
+            record = {"t": record["t"], "kind": "limit", "member": record["member"],
+                      "reason": f"today's debug file passed {DEBUG_FILE_MAX // (1024 * 1024)} MB; recording stopped"}
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, default=str, separators=(",", ":")) + "\n")
+    except OSError:
+        pass  # debugging must never break a check
+
+
+def decide(item: str, action: str, reason: str, **facts) -> None:
+    """Debug mode: why a member acted on, waited on or skipped one issue or PR.
+
+    *action* is "act", "wait" or "skip"."""
+    debug("decision", item=item, action=action, reason=reason, **facts)
+
+
+def facts(item: dict) -> dict:
+    """What a decision depended on: the item's title, author and labels."""
+    return {"title": str(item.get("title") or "")[:200],
+            "author": (item.get("user") or {}).get("login", ""),
+            "labels": sorted(labels_of(item))}
 
 
 def _describe_payload(data: dict | None) -> str:
@@ -206,6 +292,7 @@ def gh(*args: str, data: dict | None = None) -> object:
         cmd += ["--input", "-"]
     method = args[1] if len(args) > 1 and args[0] == "-X" else "GET"
     path = args[-1]
+    shown = "gh " + shlex.join(cmd[1:])
     started = time.monotonic()
     try:
         proc = subprocess.run(
@@ -213,10 +300,12 @@ def gh(*args: str, data: dict | None = None) -> object:
             capture_output=True, text=True, timeout=25,
         )
     except subprocess.TimeoutExpired:
-        event("gh", method=method, path=path, ok=False, ms=round((time.monotonic() - started) * 1000),
-              sent=_describe_payload(data), result="timed out after 25s")
+        ms = round((time.monotonic() - started) * 1000)
+        event("gh", method=method, path=path, ok=False, ms=ms, sent=_describe_payload(data), result="timed out after 25s")
+        debug("gh", command=shown, input=data, exit=None, ms=ms, stdout="", stderr="timed out after 25s")
         raise
     ms = round((time.monotonic() - started) * 1000)
+    debug("gh", command=shown, input=data, exit=proc.returncode, ms=ms, stdout=proc.stdout, stderr=proc.stderr)
     if proc.returncode != 0:
         err = proc.stderr.strip()[:300]
         event("gh", method=method, path=path, ok=False, ms=ms, sent=_describe_payload(data), result=err)
@@ -251,7 +340,14 @@ def comments(repo: str, n: int) -> list[dict]:
 
 def open_issues(repo: str) -> list[dict]:
     items = gh(f"repos/{repo}/issues?state=open&per_page=100") or []
-    return [i for i in items if "pull_request" not in i]
+    out = []
+    for i in items:
+        if "pull_request" in i:
+            decide(f"#{i.get('number')}", "skip", "a pull request: GitHub's issue list includes PRs, "
+                   "which the squad handles from the pull request list instead", **facts(i))
+        else:
+            out.append(i)
+    return out
 
 
 def in_scope(cfg: Cfg, item: dict) -> bool:
@@ -259,8 +355,15 @@ def in_scope(cfg: Cfg, item: dict) -> bool:
     return not cfg.require_label or SQUAD_LABEL in labels_of(item)
 
 
-def scoped(cfg: Cfg, items: list[dict]) -> list[dict]:
-    return [i for i in items if in_scope(cfg, i)]
+def scoped(cfg: Cfg, items: list[dict], kind: str = "#") -> list[dict]:
+    out = []
+    for i in items:
+        if in_scope(cfg, i):
+            out.append(i)
+        else:
+            decide(f"{kind}{i.get('number')}", "skip",
+                   f"no `{SQUAD_LABEL}` label, and the squad only takes labelled items (label filter is on)", **facts(i))
+    return out
 
 
 def add_label(repo: str, n: int, label: str) -> None:
@@ -344,6 +447,7 @@ def send(ctx, cfg: Cfg, session: str, message: str) -> None:
     ctx.send_to_session(slot, message)
     first = (message.strip().splitlines() or [""])[0][:160]
     event("session", session=session, text=first, chars=len(message))
+    debug("session", session=session, prompt=message)
 
 
 # ── prompt pieces ─────────────────────────────────────────────────────────────
@@ -438,10 +542,21 @@ def pending_mentions(cfg: Cfg, handle: str, repo: str, numbers: set[int], kind: 
             n = int(str(c.get("issue_url", "")).rsplit("/", 1)[1])
         except (IndexError, ValueError):
             continue
-        if n not in numbers or not is_approver(cfg, c) or not MENTIONS[handle].search(body(c)):
+        if not MENTIONS[handle].search(body(c)):
+            continue
+        item = f"{'PR ' if kind == 'pr' else ''}#{n}"
+        who = (c.get("user") or {}).get("login", "")
+        if n not in numbers:
+            decide(item, "skip", f"@{handle} mention by @{who}, but the squad is not working on this {kind}", comment=c.get("html_url"))
+            continue
+        if not is_approver(cfg, c):
+            decide(item, "skip", f"@{handle} mention by @{who}, who is not an approver ({', '.join(sorted(cfg.approvers))})",
+                   comment=c.get("html_url"))
             continue
         if ((c.get("reactions") or {}).get("eyes") or 0) > 0:
+            decide(item, "skip", f"@{handle} mention already answered (it has a 👀 reaction)", comment=c.get("html_url"))
             continue  # already picked up
+        decide(item, "act", f"@{handle} mention by @{who}: replying", comment=c.get("html_url"))
         out.append((n, c))
     return out
 

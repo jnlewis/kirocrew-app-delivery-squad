@@ -112,7 +112,9 @@ def _schedule_ingest(ctx: Any) -> None:
         while True:
             await asyncio.sleep(_INGEST_EVERY_SECS)
             try:
-                await LineService(ctx).ingest_events()
+                service = LineService(ctx)
+                await service.ingest_events()
+                await service.prune_debug()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -137,6 +139,8 @@ def register_routes(ctx: Any) -> list[Route]:
         Route("POST", "/errors", _route("errors")),
         Route("POST", "/logs", _route("logs")),
         Route("POST", "/about", _route("about")),
+        Route("POST", "/debug", _route("debug")),
+        Route("POST", "/debug_log", _route("debug_log")),
         Route("POST", "/delete", _route("delete")),
         Route("POST", "/start", _route("start")),
         Route("POST", "/stop", _route("stop")),

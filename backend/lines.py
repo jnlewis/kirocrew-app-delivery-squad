@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import recent_failures, summarize as summarize_error
+from . import debug as debug_mode
 from .about import about as read_about
 from .events import EventLog
 from .config import (
@@ -216,8 +217,13 @@ def describe(job: Any | None) -> dict[str, Any]:
 class Schedules:
     """One app-owned job per line, ``delivery-squad:<line>``, running workers/line_tick.py."""
 
-    def __init__(self, cron: Any):
+    def __init__(self, cron: Any, debug_for: Any = None):
         self.cron = cron
+        # line -> the job message's debug part, or None (see backend/debug.py)
+        self.debug_for = debug_for or (lambda _line: None)
+
+    def message(self, line: dict[str, Any]) -> str:
+        return script_message(line, self.debug_for(line))
 
     def _require(self, attr: str) -> Any:
         fn = getattr(self.cron, attr, None) if self.cron is not None else None
@@ -240,7 +246,7 @@ class Schedules:
     async def _sync(self, job: Any, line: dict[str, Any]) -> None:
         await self._require("update_job_async")(
             job.id,
-            message=script_message(line),
+            message=self.message(line),
             every_secs=line["interval_secs"],
             persistent_session=False,
             minimal_context=True,
@@ -253,7 +259,7 @@ class Schedules:
         if job is None:
             job = await self._require("add_job_if_absent_async")(
                 name,
-                script_message(line),
+                self.message(line),
                 every_secs=line["interval_secs"],
                 script=SCRIPT,
                 persistent_session=False,
@@ -478,8 +484,10 @@ def cached_task_counts(line: dict[str, Any], force: bool = False) -> dict[str, A
 class LineService:
     def __init__(self, ctx: Any):
         self.data_dir = getattr(ctx, "data_dir", None)
-        self.store = Store(getattr(ctx, "storage", None))
-        self.schedules = Schedules(getattr(ctx, "cron", None))
+        self.storage = getattr(ctx, "storage", None)
+        self.store = Store(self.storage)
+        self.schedules = Schedules(getattr(ctx, "cron", None),
+                                   lambda line: debug_mode.spec(self.storage, self.data_dir, line))
 
     async def state(self, _body: dict[str, Any] | None = None) -> dict[str, Any]:
         lines = await asyncio.to_thread(self.store.lines)
@@ -501,6 +509,7 @@ class LineService:
                 **{r: default_engineer(r) for r in ROLES},
             },
             "server_time": _iso(datetime.now(timezone.utc).timestamp()),
+            "debug": debug_mode.state(self.storage),
         }
 
     async def repos(self, _body: dict[str, Any]) -> dict[str, Any]:
@@ -572,7 +581,36 @@ class LineService:
         result = await asyncio.to_thread(EventLog(self.data_dir).query, squad_id=squad_id, show=show,
                                          q=q, before=before, limit=limit)
         lines = await asyncio.to_thread(self.store.lines)
-        return {**result, "squads": [{"id": l["id"], "name": l["name"]} for l in lines]}
+        return {**result, "squads": [{"id": l["id"], "name": l["name"]} for l in lines],
+                "debug": debug_mode.state(self.storage)}
+
+    async def debug(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Turn debug mode on or off, and update every squad's schedule to match."""
+        if not isinstance(body.get("on"), bool):
+            raise ValidationError('"on" must be true or false')
+        await asyncio.to_thread(debug_mode.set_mode, self.storage, body["on"])
+        lines = await asyncio.to_thread(self.store.lines)
+        try:
+            for line in lines:
+                await self.schedules.sync_existing(line)
+        except CronUnavailable:
+            pass  # nothing is scheduled yet; start() writes the setting in
+        return debug_mode.state(self.storage)
+
+    async def debug_log(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Debug records for one check: squad id and the check's start and end time."""
+        line = await asyncio.to_thread(self.store.get, body.get("squad"))
+        start, end = body.get("start"), body.get("end")
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (start, end)) or end < start:
+            raise ValidationError('"start" and "end" must be unix times, start first')
+        end = min(end, start + 3600)
+        # A little slack each side: the scripts' clock reads and the run's own times differ slightly.
+        return await asyncio.to_thread(debug_mode.read, debug_mode.dirs(self.data_dir, line), start - 2, end + 5)
+
+    async def prune_debug(self) -> int:
+        lines = await asyncio.to_thread(self.store.lines)
+        folders = [f for l in lines for f in debug_mode.dirs(self.data_dir, l)]
+        return await asyncio.to_thread(debug_mode.prune, folders)
 
     async def about(self, _body: dict[str, Any]) -> dict[str, Any]:
         """The More > About page: name and version from the installed manifest."""
