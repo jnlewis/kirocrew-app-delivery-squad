@@ -232,6 +232,35 @@ export interface About {
   author: string
 }
 
+/** Where this copy was installed from (see backend/updates.py). */
+export interface InstallSource {
+  kind: 'git' | 'folder' | 'other'
+  source: string
+  remote?: string
+  branch?: string
+  tag?: string
+  error?: string
+}
+
+export interface VersionCheck {
+  installed: string
+  latest: string | null
+  update_available: boolean
+  source: InstallSource
+  checked_at: number
+  error: string | null
+}
+
+export interface UpdateStatus {
+  state: 'idle' | 'running' | 'updated' | 'failed'
+  installed: string
+  from?: string
+  to?: string
+  steps?: string[]
+  started_at?: number
+  log: string
+}
+
 export class ApiError extends Error {}
 
 let api: AppApi | null = null
@@ -270,6 +299,9 @@ export const squadApi = {
   errors: (id: string) => post<ErrorLog>('errors', { id }),
   logs: (query: LogsQuery) => post<LogsResponse>('logs', query),
   about: () => post<About>('about'),
+  versionCheck: () => post<VersionCheck>('version_check'),
+  selfUpdate: () => post<UpdateStatus>('self_update'),
+  updateStatus: () => post<UpdateStatus>('update_status'),
   debug: (on: boolean) => post<DebugState>('debug', { on }),
   debugLog: (squad: string, start: number, end: number) =>
     post<{ records: DebugRecord[]; cut: boolean }>('debug_log', { squad, start, end }),

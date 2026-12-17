@@ -49,6 +49,8 @@ and merging the pull request. Either one can be handed to the squad instead.
   the GitHub calls each member made, what came back and how each part ended. Turn on
   **Debug mode** there to also record each `gh` command with its full response and why
   each member acted on, waited on or skipped every issue and pull request.
+- **Stay current.** **More > About** shows the installed version, checks for a newer one
+  and updates in place.
 
 The squad works in its own dashboard conversations and reports progress on GitHub,
 with short comments signed **[Delivery Squad bot]**. It never merges unless you turn

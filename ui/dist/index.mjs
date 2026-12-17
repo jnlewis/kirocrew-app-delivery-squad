@@ -1,6 +1,6 @@
 import { useAppApi, useLanguageGeneration } from "@kirocrew/app-sdk";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowLeft, AtSign, Bug, ChartColumn, Check, ChevronLeft, ChevronRight, CircleDot, Clock, Copy, Ellipsis, FlaskConical, FolderGit2, GitMerge, Hammer, Info, ListChecks, Lock, MessageSquare, NotebookPen, Pencil, Play, Plus, RefreshCw, Rocket, ScrollText, Search, SearchCheck, Square, Trash2, UserCheck, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, AtSign, Bug, ChartColumn, Check, ChevronLeft, ChevronRight, CircleDot, Clock, Copy, Download, Ellipsis, FlaskConical, FolderGit2, GitMerge, Hammer, Info, ListChecks, Lock, MessageSquare, NotebookPen, Pencil, Play, Plus, RefreshCw, Rocket, RotateCw, ScrollText, Search, SearchCheck, Square, Trash2, UserCheck, X } from "lucide-react";
 import { Badge, Btn, Card, ContentSkeleton, EmptyState, ErrorNotice, Input } from "@kirocrew/app-sdk/ui";
 import { Fragment as Fragment$1, jsx, jsxs } from "react/jsx-runtime";
 // src/api.ts
@@ -49,6 +49,9 @@ var squadApi = {
 	errors: (id) => post("errors", { id }),
 	logs: (query) => post("logs", query),
 	about: () => post("about"),
+	versionCheck: () => post("version_check"),
+	selfUpdate: () => post("self_update"),
+	updateStatus: () => post("update_status"),
 	debug: (on) => post("debug", { on }),
 	debugLog: (squad, start, end) => post("debug_log", {
 		squad,
@@ -1106,35 +1109,215 @@ function PersonaForm({ step, meta, draft, models, onChange }) {
 	});
 }
 // src/AboutPage.tsx
+var POLL_MS$1 = 2e3;
+var RECENT_SECS = 900;
+function sourceLine(s) {
+	if (s.kind === "git") {
+		const where = s.remote || s.source;
+		return s.branch ? `Installed from ${where}, branch ${s.branch}` : `Installed from ${where}${s.tag ? `, tag ${s.tag}` : ""}`;
+	}
+	if (s.kind === "folder") return `Installed from the folder ${s.source}`;
+	return "Installed from the App Store or a registry";
+}
 function AboutPage() {
 	const [about, setAbout] = useState(null);
 	const [error, setError] = useState(null);
-	useEffect(() => {
+	const [check, setCheck] = useState(null);
+	const [checking, setChecking] = useState(false);
+	const [checkError, setCheckError] = useState(null);
+	const [update, setUpdate] = useState(null);
+	const [starting, setStarting] = useState(false);
+	const [updateError, setUpdateError] = useState(null);
+	const poll = useRef(null);
+	const loadAbout = useCallback(() => {
 		squadApi.about().then(setAbout, (e) => setError(e.message));
 	}, []);
+	const stopPolling = () => {
+		if (poll.current !== null) window.clearInterval(poll.current);
+		poll.current = null;
+	};
+	const follow = useCallback(() => {
+		stopPolling();
+		poll.current = window.setInterval(() => {
+			squadApi.updateStatus().then((s) => {
+				setUpdate(s);
+				if (s.state !== "running") {
+					stopPolling();
+					loadAbout();
+				}
+			}, () => void 0);
+		}, POLL_MS$1);
+	}, [loadAbout]);
+	useEffect(() => {
+		loadAbout();
+		squadApi.updateStatus().then((s) => {
+			const recent = s.started_at !== void 0 && Date.now() / 1e3 - s.started_at < RECENT_SECS;
+			if (s.state === "running") {
+				setUpdate(s);
+				follow();
+			} else if (recent) setUpdate(s);
+		}, () => void 0);
+		return stopPolling;
+	}, [loadAbout, follow]);
+	async function runCheck() {
+		setChecking(true);
+		try {
+			setCheck(await squadApi.versionCheck());
+			setCheckError(null);
+		} catch (e) {
+			setCheckError(e.message);
+		} finally {
+			setChecking(false);
+		}
+	}
+	async function runUpdate() {
+		setStarting(true);
+		try {
+			const s = await squadApi.selfUpdate();
+			setUpdate(s);
+			setUpdateError(null);
+			if (s.state === "running") follow();
+		} catch (e) {
+			setUpdateError(e.message);
+		} finally {
+			setStarting(false);
+		}
+	}
 	if (error) return /* @__PURE__ */ jsx(ErrorNotice, {
 		title: "Could not read the app details",
 		message: error
 	});
 	if (!about) return /* @__PURE__ */ jsx(ContentSkeleton, { rows: 3 });
-	return /* @__PURE__ */ jsxs("section", {
-		className: "dsq-about",
-		children: [
-			/* @__PURE__ */ jsx(SquadIcon, { size: 72 }),
-			/* @__PURE__ */ jsx("h2", { children: about.display_name }),
-			about.version && /* @__PURE__ */ jsxs("p", {
-				className: "dsq-about-version",
-				children: ["Version ", about.version]
-			}),
-			about.description && /* @__PURE__ */ jsx("p", {
-				className: "dsq-about-desc",
-				children: about.description
-			}),
-			about.author && /* @__PURE__ */ jsxs("p", {
-				className: "dsq-hint",
-				children: ["By ", about.author]
-			})
-		]
+	const running = update?.state === "running";
+	return /* @__PURE__ */ jsxs("div", {
+		className: "dsq-about-stack",
+		children: [/* @__PURE__ */ jsxs("section", {
+			className: "dsq-about",
+			children: [
+				/* @__PURE__ */ jsx(SquadIcon, { size: 72 }),
+				/* @__PURE__ */ jsx("h2", { children: about.display_name }),
+				about.version && /* @__PURE__ */ jsxs("p", {
+					className: "dsq-about-version",
+					children: ["Version ", about.version]
+				}),
+				about.description && /* @__PURE__ */ jsx("p", {
+					className: "dsq-about-desc",
+					children: about.description
+				}),
+				about.author && /* @__PURE__ */ jsxs("p", {
+					className: "dsq-hint",
+					children: ["By ", about.author]
+				})
+			]
+		}), /* @__PURE__ */ jsxs("section", {
+			className: "dsq-update",
+			children: [
+				/* @__PURE__ */ jsxs("div", {
+					className: "dsq-update-head",
+					children: [/* @__PURE__ */ jsxs("div", { children: [/* @__PURE__ */ jsx("h3", { children: "Updates" }), check && /* @__PURE__ */ jsx("p", {
+						className: "dsq-hint",
+						children: sourceLine(check.source)
+					})] }), /* @__PURE__ */ jsxs(Btn, {
+						onClick: () => void runCheck(),
+						busy: checking,
+						disabled: running,
+						children: [/* @__PURE__ */ jsx(RefreshCw, { size: 13 }), " Check for new version"]
+					})]
+				}),
+				checkError && /* @__PURE__ */ jsx("p", {
+					className: "dsq-err",
+					children: checkError
+				}),
+				check && !running && update?.state !== "updated" && (check.error ? /* @__PURE__ */ jsxs("p", {
+					className: "dsq-hint dsq-warn",
+					children: ["Couldn't check for a new version: ", check.error]
+				}) : check.update_available ? /* @__PURE__ */ jsxs("div", {
+					className: "dsq-update-ready",
+					children: [/* @__PURE__ */ jsxs("span", { children: [
+						/* @__PURE__ */ jsxs("strong", { children: [
+							"Version ",
+							check.latest,
+							" is available."
+						] }),
+						" You have ",
+						check.installed,
+						"."
+					] }), /* @__PURE__ */ jsxs(Btn, {
+						primary: true,
+						busy: starting,
+						onClick: () => void runUpdate(),
+						children: [
+							/* @__PURE__ */ jsx(Download, { size: 13 }),
+							" Update to ",
+							check.latest
+						]
+					})]
+				}) : /* @__PURE__ */ jsxs("p", {
+					className: "dsq-hint dsq-ok",
+					children: [
+						"You have the latest version (",
+						check.installed,
+						")."
+					]
+				})),
+				check?.update_available && !running && update?.state !== "updated" && /* @__PURE__ */ jsxs("p", {
+					className: "dsq-hint",
+					children: [
+						"Update runs ",
+						/* @__PURE__ */ jsx("code", { children: "kirocrew app update delivery-squad" }),
+						". Delivery Squad restarts, keeps its data and settings, and running squads start again on their own."
+					]
+				}),
+				updateError && /* @__PURE__ */ jsx("p", {
+					className: "dsq-err",
+					children: updateError
+				}),
+				running && /* @__PURE__ */ jsxs("p", {
+					className: "dsq-hint dsq-update-running",
+					children: [
+						/* @__PURE__ */ jsx(RotateCw, {
+							size: 12,
+							className: "dsq-spin"
+						}),
+						" Updating from ",
+						update?.from,
+						" to ",
+						update?.to,
+						"… This page may stop responding for a few seconds while the app restarts."
+					]
+				}),
+				update?.state === "updated" && /* @__PURE__ */ jsxs("div", {
+					className: "dsq-update-ready",
+					children: [/* @__PURE__ */ jsxs("span", {
+						className: "dsq-ok",
+						children: [/* @__PURE__ */ jsxs("strong", { children: [
+							"Updated to ",
+							update.installed,
+							"."
+						] }), " Reload to load the new version's page."]
+					}), /* @__PURE__ */ jsxs(Btn, {
+						primary: true,
+						onClick: () => window.location.reload(),
+						children: [/* @__PURE__ */ jsx(RotateCw, { size: 13 }), " Reload"]
+					})]
+				}),
+				update?.state === "failed" && /* @__PURE__ */ jsxs("p", {
+					className: "dsq-err",
+					children: [
+						"The update to ",
+						update.to,
+						" did not finish. Delivery Squad is still on ",
+						update.installed,
+						". The output is below."
+					]
+				}),
+				update && update.state !== "idle" && update.log && /* @__PURE__ */ jsxs("details", {
+					className: "dsq-update-log",
+					open: update.state === "failed",
+					children: [/* @__PURE__ */ jsx("summary", { children: "Update output" }), /* @__PURE__ */ jsx("pre", { children: update.log })]
+				})
+			]
+		})]
 	});
 }
 // src/DebugView.tsx
@@ -2140,6 +2323,15 @@ var css = `
 .dsq-dbg-body{display:flex;flex-direction:column;gap:4px;padding:6px 0 6px 100px}
 .dsq-dbg-label{font-size:11px;font-weight:600;color:var(--muted,#656d76)}
 .dsq-dbg-body pre{margin:0;max-height:360px;overflow:auto;padding:8px 10px;border-radius:6px;background:var(--bg,#fff);color:var(--text,#1f2328);border:1px solid var(--border,#d0d7de);font-size:11px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;font-family:${mono}}
+.dsq-about-stack{display:flex;flex-direction:column;gap:12px}
+.dsq-update{display:flex;flex-direction:column;gap:8px;padding:14px 16px;border:1px solid var(--border,#d0d7de);border-radius:12px;background:var(--card,transparent);color:var(--text,#1f2328);font-size:13px}
+.dsq-update-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.dsq-update h3{margin:0 0 2px;font-size:14px}
+.dsq-update button{display:inline-flex;align-items:center;gap:6px;flex:none}
+.dsq-update-running{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.dsq-update-ready{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:8px;background:color-mix(in srgb,var(--accent,#6e56cf) 9%,var(--bg-accent,#f6f8fa));color:var(--text,#1f2328)}
+.dsq-update-log summary{cursor:pointer;font-size:12px;color:var(--muted,#656d76)}
+.dsq-update-log pre{margin:6px 0 0;max-height:260px;overflow:auto;padding:8px 10px;border-radius:6px;background:var(--bg,#fff);color:var(--text,#1f2328);border:1px solid var(--border,#d0d7de);font-size:11px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;font-family:${mono}}
 @media (max-width:720px){.dsq-more-body{grid-template-columns:1fr}.dsq-more-nav{flex-direction:row;position:static;overflow-x:auto}.dsq-more-item{width:auto}.dsq-log-time{width:auto}.dsq-log summary{flex-wrap:wrap}.dsq-ev{grid-template-columns:auto 1fr}.dsq-ev-time,.dsq-ev-ms{display:none}.dsq-dbg-decision,.dsq-dbg summary{grid-template-columns:auto 1fr}.dsq-dbg-body{padding-left:0}}
 @media (max-width:560px){.dsq-form{grid-template-columns:1fr}.dsq-steps li{min-width:100%}}
 `;

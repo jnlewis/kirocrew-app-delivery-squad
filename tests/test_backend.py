@@ -1363,3 +1363,122 @@ def test_debug_mode_explains_developer_and_reviewer_waits(monkeypatch, tmp_path)
     assert why[("developer", "#9")] == ("skip", "labelled `agent: pr-open`: not a developer stage")
     assert why[("developer", "me/api PR #6")][0] == "skip" and "not a squad branch" in why[("developer", "me/api PR #6")][1]
     assert why[("reviewer", "me/api PR #10")] == ("wait", "approved: waiting for a human to merge (auto-merge is off)")
+
+
+# ── check for updates / update ───────────────────────────────────────────────
+
+import subprocess  # noqa: E402
+
+from backend import updates  # noqa: E402
+
+
+def _git(cwd, *args):
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "-C", str(cwd), *args],
+                   check=True, capture_output=True)
+
+
+def _publish(work, version, tag=None):
+    (work / "app.json").write_text(json.dumps({"name": "delivery-squad", "version": version}))
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", version)
+    if tag:
+        _git(work, "tag", "-a", tag, "-m", tag)
+    _git(work, "push", "-q", "--tags", "origin", "HEAD:main")
+
+
+@pytest.fixture
+def git_install(tmp_path, monkeypatch):
+    """A published repo and a Kiro Crew style clone of it, with an installed copy at 1.0.0."""
+    monkeypatch.setattr(updates, "_GIT_SAFE", ["-c", "core.hooksPath=/dev/null"])  # file:// remote in tests
+    remote, work = tmp_path / "remote.git", tmp_path / "work"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+    _git(work, "remote", "add", "origin", str(remote))
+    _publish(work, "1.0.0", "v1.0.0")
+    home = tmp_path / "home"
+    clone = home / "app-git-checkouts" / "delivery-squad-abc"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", "--single-branch", f"file://{remote}", str(clone)], check=True)
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "app.json").write_text(json.dumps({"version": "1.0.0"}))
+    (app / "installed.json").write_text(json.dumps({"source": str(clone), "origin": "local"}))
+    return SimpleNamespace(work=work, clone=clone, app=app, home=home, data=tmp_path / "data")
+
+
+def test_versions_compare_numerically():
+    assert updates.is_newer("1.10.0", "1.9.9") and updates.is_newer("v2", "1.9")
+    assert not updates.is_newer("1.5.0", "1.5") and not updates.is_newer("beta", "1.0")
+
+
+def test_check_reads_the_branch_the_install_tracks(git_install):
+    g = git_install
+    out = updates.check(g.app, g.home)
+    assert out["installed"] == "1.0.0" and out["latest"] == "1.0.0" and out["update_available"] is False
+    assert out["source"]["kind"] == "git" and out["source"]["branch"] == "main"
+    _publish(g.work, "1.2.0")
+    out = updates.check(g.app, g.home)
+    assert out["latest"] == "1.2.0" and out["update_available"] is True and out["error"] is None
+    assert json.loads((g.clone / "app.json").read_text())["version"] == "1.0.0"  # checking changes nothing
+
+
+def test_update_pulls_then_runs_the_update_command(git_install, monkeypatch):
+    g = git_install
+    _publish(g.work, "1.2.0")
+    ran = g.app / "ran.txt"
+    # Stands in for `kirocrew app update`: copy the source's app.json over the installed one.
+    script = (f"import shutil; shutil.copy({str(g.clone / 'app.json')!r}, {str(g.app / 'app.json')!r}); "
+              f"open({str(ran)!r}, 'w').write('ok')")
+    monkeypatch.setattr(updates, "_cli", lambda: [sys.executable, "-c", script, "--"])
+    started = updates.start(g.data, g.app, g.home)
+    assert started["state"] in ("running", "updated") and started["to"] == "1.2.0"
+    assert started["steps"] == ["git pull main"]
+    for _ in range(100):
+        if updates.status(g.data, g.app)["state"] != "running":
+            break
+        time.sleep(0.05)
+    done = updates.status(g.data, g.app)
+    assert done["state"] == "updated" and done["installed"] == "1.2.0" and ran.exists()
+    assert "kirocrew app update delivery-squad" in done["log"]
+    with pytest.raises(updates.UpdateError, match="already the latest"):
+        updates.start(g.data, g.app, g.home)
+
+
+def test_a_failed_update_is_reported(git_install, monkeypatch):
+    g = git_install
+    _publish(g.work, "1.3.0")
+    monkeypatch.setattr(updates, "_cli", lambda: [sys.executable, "-c", "import sys; print('refused: x'); sys.exit(1)", "--"])
+    updates.start(g.data, g.app, g.home)
+    for _ in range(100):
+        if updates.status(g.data, g.app)["state"] != "running":
+            break
+        time.sleep(0.05)
+    out = updates.status(g.data, g.app)
+    assert out["state"] == "failed" and "refused: x" in out["log"]
+
+
+def test_tag_installs_compare_with_the_newest_version_tag(git_install):
+    g = git_install
+    _git(g.clone, "checkout", "-q", "--detach", "v1.0.0")
+    _publish(g.work, "1.4.0", "v1.4.0")
+    out = updates.check(g.app, g.home)
+    assert out["source"]["tag"] == "v1.0.0" and out["latest"] == "1.4.0" and out["update_available"] is True
+
+
+def test_folder_installs_read_the_folder_and_others_point_at_the_app_store(tmp_path):
+    src, app = tmp_path / "src", tmp_path / "app"
+    src.mkdir(), app.mkdir()
+    (src / "app.json").write_text(json.dumps({"version": "2.0.0"}))
+    (app / "app.json").write_text(json.dumps({"version": "1.0.0"}))
+    (app / "installed.json").write_text(json.dumps({"source": str(src)}))
+    out = updates.check(app, tmp_path / "home")
+    assert out["source"]["kind"] == "folder" and out["update_available"] is True
+    (app / "installed.json").write_text(json.dumps({"source": "registry:delivery-squad", "origin": "registry"}))
+    out = updates.check(app, tmp_path / "home")
+    assert out["source"]["kind"] == "other" and "App Store" in out["error"]
+
+
+def test_update_routes_are_registered_and_avoid_the_gateways_own_update():
+    from backend.hooks import register_routes
+
+    paths = {r.path for r in register_routes(SimpleNamespace())}
+    assert {"/version_check", "/self_update", "/update_status"} <= paths and "/update" not in paths

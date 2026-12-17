@@ -16,6 +16,7 @@ from typing import Any
 
 from .errors import recent_failures, summarize as summarize_error
 from . import debug as debug_mode
+from . import updates
 from .about import about as read_about
 from .events import EventLog
 from .config import (
@@ -615,6 +616,20 @@ class LineService:
     async def about(self, _body: dict[str, Any]) -> dict[str, Any]:
         """The More > About page: name and version from the installed manifest."""
         return await asyncio.to_thread(read_about)
+
+    async def version_check(self, _body: dict[str, Any]) -> dict[str, Any]:
+        """More > About: is a newer version published where this copy came from?"""
+        return await asyncio.to_thread(updates.check)
+
+    async def self_update(self, _body: dict[str, Any]) -> dict[str, Any]:
+        """More > About: update to the newer version (runs `kirocrew app update`)."""
+        try:
+            return await asyncio.to_thread(updates.start, self.data_dir)
+        except updates.UpdateError as exc:
+            raise ValidationError(str(exc)) from exc
+
+    async def update_status(self, _body: dict[str, Any]) -> dict[str, Any]:
+        return await asyncio.to_thread(updates.status, self.data_dir)
 
     async def errors(self, body: dict[str, Any]) -> dict[str, Any]:
         """The squad's recent failed checks, for "View error"."""

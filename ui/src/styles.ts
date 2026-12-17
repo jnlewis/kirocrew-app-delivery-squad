@@ -236,6 +236,15 @@ export const css = `
 .dsq-dbg-body{display:flex;flex-direction:column;gap:4px;padding:6px 0 6px 100px}
 .dsq-dbg-label{font-size:11px;font-weight:600;color:var(--muted,#656d76)}
 .dsq-dbg-body pre{margin:0;max-height:360px;overflow:auto;padding:8px 10px;border-radius:6px;background:var(--bg,#fff);color:var(--text,#1f2328);border:1px solid var(--border,#d0d7de);font-size:11px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;font-family:${mono}}
+.dsq-about-stack{display:flex;flex-direction:column;gap:12px}
+.dsq-update{display:flex;flex-direction:column;gap:8px;padding:14px 16px;border:1px solid var(--border,#d0d7de);border-radius:12px;background:var(--card,transparent);color:var(--text,#1f2328);font-size:13px}
+.dsq-update-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.dsq-update h3{margin:0 0 2px;font-size:14px}
+.dsq-update button{display:inline-flex;align-items:center;gap:6px;flex:none}
+.dsq-update-running{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.dsq-update-ready{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:8px;background:color-mix(in srgb,var(--accent,#6e56cf) 9%,var(--bg-accent,#f6f8fa));color:var(--text,#1f2328)}
+.dsq-update-log summary{cursor:pointer;font-size:12px;color:var(--muted,#656d76)}
+.dsq-update-log pre{margin:6px 0 0;max-height:260px;overflow:auto;padding:8px 10px;border-radius:6px;background:var(--bg,#fff);color:var(--text,#1f2328);border:1px solid var(--border,#d0d7de);font-size:11px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;font-family:${mono}}
 @media (max-width:720px){.dsq-more-body{grid-template-columns:1fr}.dsq-more-nav{flex-direction:row;position:static;overflow-x:auto}.dsq-more-item{width:auto}.dsq-log-time{width:auto}.dsq-log summary{flex-wrap:wrap}.dsq-ev{grid-template-columns:auto 1fr}.dsq-ev-time,.dsq-ev-ms{display:none}.dsq-dbg-decision,.dsq-dbg summary{grid-template-columns:auto 1fr}.dsq-dbg-body{padding-left:0}}
 @media (max-width:560px){.dsq-form{grid-template-columns:1fr}.dsq-steps li{min-width:100%}}
 `
