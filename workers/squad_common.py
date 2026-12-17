@@ -30,6 +30,8 @@ import json
 import re
 import shutil
 import subprocess
+import sys
+import time
 import urllib.parse
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
@@ -137,6 +139,7 @@ class Cfg:
         self.persona = self.role if name.casefold() == self.role.casefold() else f"Agent {name} ({self.role})"
         self.poll = int(c.get("poll_secs", 120))
         self.require_label = c.get("require_label") is True
+        _EVENT_CTX["member"] = self.role.lower()
 
 
 # ── GitHub through gh ─────────────────────────────────────────────────────────
@@ -149,18 +152,79 @@ def _gh_bin() -> str:
     raise RuntimeError("gh CLI not found")
 
 
+# ── event log ─────────────────────────────────────────────────────────────────
+#
+# Each event is one stdout line, "DSQ-EVENT <json>". Kiro Crew keeps the end of a
+# check's output (redacted) in its run history, and the app's backend collects
+# these lines into its Logs page. Comment bodies and prompts are never logged,
+# only their size.
+
+EVENT_PREFIX = "DSQ-EVENT "
+_EVENT_CTX = {"member": ""}
+
+
+def event(kind: str, **fields) -> None:
+    record = {"t": round(time.time(), 3), "kind": kind, "member": _EVENT_CTX["member"],
+              **{k: v for k, v in fields.items() if v not in ("", None)}}
+    try:
+        sys.stdout.write(EVENT_PREFIX + json.dumps(record, default=str, separators=(",", ":"))[:2000] + "\n")
+        sys.stdout.flush()
+    except Exception:
+        pass  # logging must never break a check
+
+
+def _describe_payload(data: dict | None) -> str:
+    if not data:
+        return ""
+    if "labels" in data:
+        return "labels: " + ", ".join(map(str, data["labels"]))
+    if "body" in data:
+        return f"comment ({len(str(data['body']))} chars)"
+    if "content" in data:
+        return f"reaction: {data['content']}"
+    if "merge_method" in data:
+        return f"merge: {data['merge_method']}"
+    if "name" in data:
+        return f"name: {data['name']}"
+    return ", ".join(sorted(data))
+
+
+def _describe_result(value) -> str:
+    if isinstance(value, list):
+        return f"{len(value)} item{'' if len(value) == 1 else 's'}"
+    if isinstance(value, dict):
+        for key in ("full_name", "login", "number", "sha", "name", "merged"):
+            if key in value:
+                return f"{key}: {value[key]}"
+        return "ok"
+    return "ok" if value is None else str(value)[:80]
+
+
 def gh(*args: str, data: dict | None = None) -> object:
     cmd = [_gh_bin(), "api", *args]
     if data is not None:
         cmd += ["--input", "-"]
-    proc = subprocess.run(
-        cmd, input=json.dumps(data) if data is not None else None,
-        capture_output=True, text=True, timeout=25,
-    )
+    method = args[1] if len(args) > 1 and args[0] == "-X" else "GET"
+    path = args[-1]
+    started = time.monotonic()
+    try:
+        proc = subprocess.run(
+            cmd, input=json.dumps(data) if data is not None else None,
+            capture_output=True, text=True, timeout=25,
+        )
+    except subprocess.TimeoutExpired:
+        event("gh", method=method, path=path, ok=False, ms=round((time.monotonic() - started) * 1000),
+              sent=_describe_payload(data), result="timed out after 25s")
+        raise
+    ms = round((time.monotonic() - started) * 1000)
     if proc.returncode != 0:
-        raise RuntimeError(f"gh api {args[-1]} failed: {proc.stderr.strip()[:300]}")
+        err = proc.stderr.strip()[:300]
+        event("gh", method=method, path=path, ok=False, ms=ms, sent=_describe_payload(data), result=err)
+        raise RuntimeError(f"gh api {path} failed: {err}")
     out = proc.stdout.strip()
-    return json.loads(out) if out else None
+    value = json.loads(out) if out else None
+    event("gh", method=method, path=path, ok=True, ms=ms, sent=_describe_payload(data), result=_describe_result(value))
+    return value
 
 
 def ensure(cfg: Cfg, repo: str, wanted: dict) -> None:
@@ -278,6 +342,8 @@ def send(ctx, cfg: Cfg, session: str, message: str) -> None:
         slot = ctx.open_session(f"{session}-{job_id}", folder_id=folder, agent=cfg.agent, model=cfg.model)
     ctx.set_session_mode(slot, "trust")
     ctx.send_to_session(slot, message)
+    first = (message.strip().splitlines() or [""])[0][:160]
+    event("session", session=session, text=first, chars=len(message))
 
 
 # ── prompt pieces ─────────────────────────────────────────────────────────────

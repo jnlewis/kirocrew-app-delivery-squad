@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import recent_failures, summarize as summarize_error
+from .events import EventLog
 from .config import (
     ROLES,
     SCRIPT,
@@ -475,6 +476,7 @@ def cached_task_counts(line: dict[str, Any], force: bool = False) -> dict[str, A
 
 class LineService:
     def __init__(self, ctx: Any):
+        self.data_dir = getattr(ctx, "data_dir", None)
         self.store = Store(getattr(ctx, "storage", None))
         self.schedules = Schedules(getattr(ctx, "cron", None))
 
@@ -543,6 +545,33 @@ class LineService:
         force = body.get("refresh") is True
         results = await asyncio.gather(*(asyncio.to_thread(cached_task_counts, l, force) for l in lines))
         return {"tasks": {l["id"]: r for l, r in zip(lines, results)}}
+
+    async def ingest_events(self) -> int:
+        """Copy new squad checks from Kiro Crew's run history into the event log."""
+        lines = await asyncio.to_thread(self.store.lines)
+        jobs = await asyncio.to_thread(self.schedules.by_name)
+        squads = [{"id": l["id"], "name": l["name"], "job_id": str(getattr(jobs[job_name(l["id"])], "id", ""))}
+                  for l in lines if job_name(l["id"]) in jobs]
+        return await asyncio.to_thread(EventLog(self.data_dir).ingest, squads)
+
+    async def logs(self, body: dict[str, Any]) -> dict[str, Any]:
+        """The More > Logs page: squad checks, newest first, with their GitHub calls."""
+        squad_id = body.get("squad") or ""
+        if squad_id:
+            squad_id = validate_line_id(squad_id)
+        show = body.get("show") if body.get("show") in ("all", "activity", "failed") else "all"
+        q = str(body.get("q") or "")[:200]
+        before = body.get("before")
+        before = float(before) if isinstance(before, (int, float)) and not isinstance(before, bool) else None
+        limit = body.get("limit") if isinstance(body.get("limit"), int) and 1 <= body["limit"] <= 200 else 50
+        try:
+            await self.ingest_events()
+        except CronUnavailable:
+            pass  # still show what was collected before
+        result = await asyncio.to_thread(EventLog(self.data_dir).query, squad_id=squad_id, show=show,
+                                         q=q, before=before, limit=limit)
+        lines = await asyncio.to_thread(self.store.lines)
+        return {**result, "squads": [{"id": l["id"], "name": l["name"]} for l in lines]}
 
     async def errors(self, body: dict[str, Any]) -> dict[str, Any]:
         """The squad's recent failed checks, for "View error"."""

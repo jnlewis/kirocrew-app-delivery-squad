@@ -1082,3 +1082,124 @@ def test_state_carries_a_readable_summary(ctx):
     sched = run(r.state())["lines"][0]["schedule"]
     assert sched["status"] == "auto_paused" and sched["error_summary"].startswith("Couldn't reach GitHub.")
     assert sched["last_error"] == NET
+
+
+# ── event log (More > Logs) ──────────────────────────────────────────────────
+
+from backend import events as events_mod  # noqa: E402
+
+
+def _ev(**kw):
+    return "DSQ-EVENT " + json.dumps(kw)
+
+
+def test_parse_events_keeps_only_whole_event_lines():
+    trace = "\n".join([
+        "some agent noise",
+        _ev(t=1.0, kind="gh", method="GET", path="repos/me/api/issues", ok=True),
+        'DSQ-EVENT {"t": 2, "kind": "gh", "pa',  # cut off by the output limit
+        _ev(t=3.0, kind="member", member="developer", outcome="idle"),
+        "DSQ-EVENT [1, 2]",
+    ])
+    assert [e["kind"] for e in events_mod.parse_events(trace)] == ["gh", "member"]
+
+
+def test_check_outcomes():
+    idle = {"status": "success", "started_at": 10.0, "trace": _ev(t=10.0, kind="member", member="analyst", outcome="idle")}
+    acted = {"status": "success", "started_at": 11.0, "summary": "developer: #1 planning"}
+    failed = {"status": "failure", "started_at": 12.0, "error": "analyst: RuntimeError: HTTP 404: Not Found"}
+    old = {"status": "success", "started_at": 13.0, "trace": "no events here"}
+    rows = [events_mod.check_from_run(r, "al-1", "Squad") for r in (idle, acted, failed, old)]
+    assert [r["outcome"] for r in rows] == ["idle", "acted", "failed", "idle"]
+    assert rows[0]["events"][0]["at"].startswith("1970-01-01T00:00:10") and "t" not in rows[0]["events"][0]
+    assert rows[2]["error_summary"] and rows[2]["error_parts"]
+    assert rows[3]["has_events"] is False and rows[0]["truncated"] is False
+    cut = events_mod.check_from_run({"status": "success", "started_at": 1.0, "trace": "...\n" + _ev(t=1.0, kind="gh")}, "al-1", "S")
+    assert cut["truncated"] is True
+
+
+def test_event_log_ingests_new_runs_once_and_filters(tmp_path, monkeypatch):
+    hist = tmp_path / "hist.jsonl"
+    now = time.time()
+    rows = [
+        {"run_id": "r1", "status": "success", "started_at": now - 30,
+         "trace": _ev(t=now - 30, kind="gh", method="GET", path="repos/me/api/issues", ok=True, result="0 items")},
+        {"run_id": "r2", "status": "failure", "started_at": now - 20, "error": "developer: RuntimeError: gh api x failed"},
+        {"run_id": "r3", "status": "running", "started_at": now - 10},
+    ]
+    hist.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    monkeypatch.setattr(events_mod, "_history_file", lambda job_id: hist)
+    log = events_mod.EventLog(tmp_path / "data")
+    squads = [{"id": "al-1", "name": "Alpha", "job_id": "j1"}]
+    assert log.ingest(squads) == 2
+    assert log.ingest(squads) == 0  # nothing new
+    rows[2].update(status="success", summary="reviewer: PR #2 review")
+    hist.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    assert log.ingest(squads) == 1
+
+    out = log.query()
+    assert [c["run_id"] for c in out["checks"]] == ["r3", "r2", "r1"] and out["total"] == 3
+    assert [c["run_id"] for c in log.query(show="failed")["checks"]] == ["r2"]
+    assert [c["run_id"] for c in log.query(show="activity")["checks"]] == ["r3", "r2"]
+    assert [c["run_id"] for c in log.query(q="REPOS/ME/API")["checks"]] == ["r1"]
+    assert log.query(squad_id="al-2")["checks"] == []
+    page = log.query(limit=2)
+    assert [c["run_id"] for c in page["checks"]] == ["r3", "r2"] and page["next_before"] == now - 20
+    assert [c["run_id"] for c in log.query(before=page["next_before"])["checks"]] == ["r1"]
+    assert (tmp_path / "data" / "events.jsonl").stat().st_mode & 0o777 == 0o600
+
+
+def test_event_log_drops_checks_older_than_the_window(tmp_path, monkeypatch):
+    hist = tmp_path / "hist.jsonl"
+    now = time.time()
+    hist.write_text("\n".join(json.dumps({"run_id": r, "status": "success", "started_at": ts})
+                              for r, ts in (("old", now - 20 * 86400), ("new", now - 5))) + "\n")
+    monkeypatch.setattr(events_mod, "_history_file", lambda job_id: hist)
+    log = events_mod.EventLog(tmp_path)
+    log.ingest([{"id": "al-1", "name": "Alpha", "job_id": "j1"}])
+    assert [c["run_id"] for c in log.query()["checks"]] == ["new"]
+
+
+def test_gh_calls_are_logged_without_comment_bodies(monkeypatch, capsys):
+    from workers import squad_common as squad
+
+    monkeypatch.setattr(squad, "_gh_bin", lambda: "gh")
+    results = iter([
+        SimpleNamespace(returncode=0, stdout='{"id": 5, "number": 12}', stderr=""),
+        SimpleNamespace(returncode=1, stdout="", stderr="HTTP 404: Not Found"),
+    ])
+    monkeypatch.setattr(squad.subprocess, "run", lambda *a, **k: next(results))
+    squad.gh("-X", "POST", "repos/me/api/issues/12/comments", data={"body": "secret plan text"})
+    with pytest.raises(RuntimeError):
+        squad.gh("repos/me/api/pulls/9")
+    out = capsys.readouterr().out
+    assert "secret plan text" not in out
+    events = events_mod.parse_events(out)
+    assert [(e["method"], e["ok"], e.get("sent"), e["result"]) for e in events] == [
+        ("POST", True, "comment (16 chars)", "number: 12"),
+        ("GET", False, None, "HTTP 404: Not Found"),
+    ]
+
+
+def test_tick_logs_each_members_outcome(monkeypatch, capsys):
+    line_tick, ctx, _, _, _ = _tick(monkeypatch, RuntimeError("gh api down"), "reviewer: PR #2 approved")
+    with pytest.raises(RuntimeError):
+        line_tick.run(ctx)
+    members = [(e["member"], e["outcome"]) for e in events_mod.parse_events(capsys.readouterr().out)]
+    assert members == [("analyst", "idle"), ("developer", "failed"), ("reviewer", "acted")]
+
+
+def test_logs_route_ingests_and_lists_squads(ctx, tmp_path, monkeypatch):
+    ctx.data_dir = str(tmp_path)
+    r = LineService(ctx)
+    a = run(r.create({"line": line()}))["created"]
+    run(r.start({"id": a}))
+    hist = tmp_path / "hist.jsonl"
+    hist.write_text(json.dumps({"run_id": "r1", "status": "success", "started_at": time.time()}) + "\n")
+    seen = []
+    monkeypatch.setattr(events_mod, "_history_file", lambda job_id: seen.append(job_id) or hist)
+    out = run(r.logs({"show": "all"}))
+    assert seen == [ctx.cron.jobs[0].id]
+    assert [c["squad_id"] for c in out["checks"]] == [a] and out["squads"][0]["id"] == a
+    with pytest.raises(Exception):
+        run(r.logs({"squad": "../x"}))

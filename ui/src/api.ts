@@ -124,6 +124,68 @@ export interface ErrorLog {
   status: LineStatus
 }
 
+/** One line a member's script logged during a check. */
+export interface LogEvent {
+  kind: 'gh' | 'session' | 'member' | string
+  /** analyst, developer or reviewer; blank for squad-level events. */
+  member: string
+  at: string | null
+  // kind "gh": one GitHub API call
+  method?: string
+  path?: string
+  ok?: boolean
+  ms?: number
+  /** What was sent, described (never the comment text itself). */
+  sent?: string
+  result?: string
+  // kind "session": a message to the member's agent session
+  session?: string
+  text?: string
+  chars?: number
+  // kind "member": how the member's part of the check ended
+  outcome?: 'idle' | 'acted' | 'failed'
+  detail?: string
+}
+
+export type CheckOutcome = 'idle' | 'acted' | 'failed'
+
+/** One squad check: one run of its schedule. */
+export interface LogCheck {
+  run_id: string
+  squad_id: string
+  squad_name: string
+  at: string | null
+  ts: number
+  duration_ms: number | null
+  trigger: string
+  outcome: CheckOutcome
+  summary: string
+  error: string
+  error_summary: string | null
+  error_parts: ErrorPart[]
+  events: LogEvent[]
+  has_events: boolean
+  truncated: boolean
+}
+
+export type LogShow = 'all' | 'activity' | 'failed'
+
+export interface LogsQuery {
+  squad?: string
+  show?: LogShow
+  q?: string
+  before?: number | null
+}
+
+export interface LogsResponse {
+  checks: LogCheck[]
+  next_before: number | null
+  ingested_at: string | null
+  total: number
+  keep_days: number
+  squads: { id: string; name: string }[]
+}
+
 export class ApiError extends Error {}
 
 let api: AppApi | null = null
@@ -160,6 +222,7 @@ export const squadApi = {
   rename: (id: string, name: string) => post<State>('rename', { id, name }),
   tasks: (refresh = false) => post<{ tasks: Record<string, LineTasks> }>('tasks', { refresh }),
   errors: (id: string) => post<ErrorLog>('errors', { id }),
+  logs: (query: LogsQuery) => post<LogsResponse>('logs', query),
   remove: (id: string) => post<State>('delete', { id }),
   start: (id: string) => post<State>('start', { id }),
   stop: (id: string) => post<State>('stop', { id }),

@@ -1,6 +1,6 @@
 import { useAppApi, useLanguageGeneration } from "@kirocrew/app-sdk";
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowDown, AtSign, ChartColumn, Check, ChevronLeft, ChevronRight, CircleDot, Clock, Copy, FlaskConical, FolderGit2, GitMerge, Hammer, ListChecks, Lock, NotebookPen, Pencil, Play, Plus, RefreshCw, Rocket, SearchCheck, Square, Trash2, UserCheck, X } from "lucide-react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, ArrowLeft, AtSign, ChartColumn, Check, ChevronLeft, ChevronRight, CircleDot, Clock, Copy, Ellipsis, FlaskConical, FolderGit2, GitMerge, Hammer, ListChecks, Lock, MessageSquare, NotebookPen, Pencil, Play, Plus, RefreshCw, Rocket, ScrollText, Search, SearchCheck, Square, Trash2, UserCheck, X } from "lucide-react";
 import { Badge, Btn, Card, ContentSkeleton, EmptyState, ErrorNotice, Input } from "@kirocrew/app-sdk/ui";
 import { Fragment as Fragment$1, jsx, jsxs } from "react/jsx-runtime";
 // src/api.ts
@@ -47,6 +47,7 @@ var squadApi = {
 	}),
 	tasks: (refresh = false) => post("tasks", { refresh }),
 	errors: (id) => post("errors", { id }),
+	logs: (query) => post("logs", query),
 	remove: (id) => post("delete", { id }),
 	start: (id) => post("start", { id }),
 	stop: (id) => post("stop", { id })
@@ -1097,6 +1098,492 @@ function PersonaForm({ step, meta, draft, models, onChange }) {
 		]
 	});
 }
+// src/LogsPage.tsx
+var OUTCOME = {
+	acted: {
+		label: "Acted",
+		variant: "ok"
+	},
+	failed: {
+		label: "Failed",
+		variant: "err"
+	},
+	idle: {
+		label: "No work",
+		variant: "muted"
+	}
+};
+var SHOW = [
+	{
+		key: "all",
+		label: "All",
+		title: "Every check"
+	},
+	{
+		key: "activity",
+		label: "Activity",
+		title: "Checks that acted on an issue or PR, or failed"
+	},
+	{
+		key: "failed",
+		label: "Failed",
+		title: "Failed checks only"
+	}
+];
+var MEMBER_TITLE$1 = {
+	analyst: "Analyst",
+	developer: "Developer",
+	reviewer: "Reviewer"
+};
+function formatWhen(iso) {
+	if (!iso) return "unknown time";
+	const d = new Date(iso);
+	if (Number.isNaN(d.getTime())) return iso;
+	return d.toLocaleString(void 0, {
+		month: "short",
+		day: "numeric",
+		hour: "2-digit",
+		minute: "2-digit",
+		second: "2-digit"
+	});
+}
+function formatClock(iso) {
+	if (!iso) return "";
+	const d = new Date(iso);
+	return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString(void 0, {
+		hour: "2-digit",
+		minute: "2-digit",
+		second: "2-digit"
+	});
+}
+function formatMs(ms) {
+	if (ms === null || ms === void 0) return "";
+	return ms < 1e3 ? `${ms} ms` : `${(ms / 1e3).toFixed(ms < 1e4 ? 1 : 0)} s`;
+}
+function headline(check) {
+	if (check.outcome === "failed") return check.error_summary?.replace(/^The last check failed\. /, "") ?? "The check failed.";
+	if (check.summary) return check.summary.split("\n").filter(Boolean).join(" · ");
+	const calls = check.events.filter((e) => e.kind === "gh").length;
+	return calls ? `Nothing to do · ${calls} GitHub ${calls === 1 ? "call" : "calls"}` : "Nothing to do";
+}
+function LogsPage() {
+	const [squad, setSquad] = useState("");
+	const [show, setShow] = useState("all");
+	const [search, setSearch] = useState("");
+	const [q, setQ] = useState("");
+	const [data, setData] = useState(null);
+	const [checks, setChecks] = useState([]);
+	const [next, setNext] = useState(null);
+	const [loading, setLoading] = useState(false);
+	const [loadingMore, setLoadingMore] = useState(false);
+	const [error, setError] = useState(null);
+	const seq = useRef(0);
+	useEffect(() => {
+		const id = window.setTimeout(() => setQ(search.trim()), 300);
+		return () => window.clearTimeout(id);
+	}, [search]);
+	const load = useCallback(async () => {
+		const mine = ++seq.current;
+		setLoading(true);
+		try {
+			const res = await squadApi.logs({
+				squad,
+				show,
+				q
+			});
+			if (mine !== seq.current) return;
+			setData(res);
+			setChecks(res.checks);
+			setNext(res.next_before);
+			setError(null);
+		} catch (e) {
+			if (mine === seq.current) setError(e.message);
+		} finally {
+			if (mine === seq.current) setLoading(false);
+		}
+	}, [
+		squad,
+		show,
+		q
+	]);
+	useEffect(() => {
+		load();
+	}, [load]);
+	async function loadOlder() {
+		if (next === null) return;
+		const mine = seq.current;
+		setLoadingMore(true);
+		try {
+			const res = await squadApi.logs({
+				squad,
+				show,
+				q,
+				before: next
+			});
+			if (mine !== seq.current) return;
+			setChecks((prev) => [...prev, ...res.checks]);
+			setNext(res.next_before);
+		} catch (e) {
+			setError(e.message);
+		} finally {
+			setLoadingMore(false);
+		}
+	}
+	const squads = data?.squads ?? [];
+	const filtered = !!(squad || show !== "all" || q);
+	return /* @__PURE__ */ jsxs("section", {
+		className: "dsq-logs",
+		children: [
+			/* @__PURE__ */ jsxs("div", {
+				className: "dsq-logs-head",
+				children: [/* @__PURE__ */ jsxs("div", { children: [/* @__PURE__ */ jsx("h2", { children: "Logs" }), /* @__PURE__ */ jsx("p", {
+					className: "dsq-hint",
+					children: "Each check is one run of a squad's schedule, with the GitHub calls its members made and how each part ended."
+				})] }), /* @__PURE__ */ jsxs(Btn, {
+					onClick: () => void load(),
+					disabled: loading,
+					"aria-label": "Refresh logs",
+					children: [/* @__PURE__ */ jsx(RefreshCw, {
+						size: 13,
+						className: loading ? "dsq-spin" : ""
+					}), " Refresh"]
+				})]
+			}),
+			/* @__PURE__ */ jsxs("div", {
+				className: "dsq-logs-bar",
+				children: [
+					/* @__PURE__ */ jsxs("select", {
+						className: "dsq-select",
+						value: squad,
+						onChange: (e) => setSquad(e.target.value),
+						"aria-label": "Squad",
+						children: [/* @__PURE__ */ jsx("option", {
+							value: "",
+							children: "All squads"
+						}), squads.map((s) => /* @__PURE__ */ jsx("option", {
+							value: s.id,
+							children: s.name
+						}, s.id))]
+					}),
+					/* @__PURE__ */ jsx("div", {
+						className: "dsq-seg",
+						role: "group",
+						"aria-label": "Show",
+						children: SHOW.map((s) => /* @__PURE__ */ jsx("button", {
+							type: "button",
+							title: s.title,
+							className: s.key === show ? "is-on" : "",
+							"aria-pressed": s.key === show,
+							onClick: () => setShow(s.key),
+							children: s.label
+						}, s.key))
+					}),
+					/* @__PURE__ */ jsxs("label", {
+						className: "dsq-logs-search",
+						children: [/* @__PURE__ */ jsx(Search, {
+							size: 13,
+							"aria-hidden": true
+						}), /* @__PURE__ */ jsx(Input, {
+							value: search,
+							placeholder: "Search paths, results, errors",
+							"aria-label": "Search logs",
+							maxLength: 200,
+							onChange: (e) => setSearch(e.target.value)
+						})]
+					})
+				]
+			}),
+			error && /* @__PURE__ */ jsx(ErrorNotice, {
+				message: error,
+				variant: "inline"
+			}),
+			!data && !error && /* @__PURE__ */ jsx(ContentSkeleton, { rows: 6 }),
+			data && /* @__PURE__ */ jsxs(Fragment$1, { children: [
+				/* @__PURE__ */ jsxs("p", {
+					className: "dsq-hint",
+					children: [
+						"Keeps the last ",
+						data.keep_days,
+						" days (",
+						data.total,
+						" ",
+						data.total === 1 ? "check" : "checks",
+						" so far)",
+						data.ingested_at ? ` · collected ${formatWhen(data.ingested_at)}` : ""
+					]
+				}),
+				checks.length === 0 ? /* @__PURE__ */ jsx(EmptyState, {
+					icon: /* @__PURE__ */ jsx(ScrollText, { size: 28 }),
+					title: filtered ? "No checks match" : "No checks logged yet",
+					subtitle: filtered ? "Try another squad, show all checks, or clear the search." : "Each time a squad's schedule fires, the check shows up here with its GitHub calls and results."
+				}) : /* @__PURE__ */ jsx("ol", {
+					className: "dsq-log-list",
+					children: checks.map((c) => /* @__PURE__ */ jsx(CheckRow, {
+						check: c,
+						showSquad: !squad && squads.length !== 1
+					}, c.run_id || `${c.squad_id}-${c.ts}`))
+				}),
+				next !== null && /* @__PURE__ */ jsx("div", {
+					className: "dsq-logs-more",
+					children: /* @__PURE__ */ jsx(Btn, {
+						onClick: () => void loadOlder(),
+						busy: loadingMore,
+						children: "Load older"
+					})
+				})
+			] })
+		]
+	});
+}
+function CheckRow({ check, showSquad }) {
+	const [open, setOpen] = useState(false);
+	const o = OUTCOME[check.outcome] ?? OUTCOME.idle;
+	return /* @__PURE__ */ jsx("li", {
+		className: `dsq-log is-${check.outcome}`,
+		children: /* @__PURE__ */ jsxs("details", {
+			onToggle: (e) => setOpen(e.currentTarget.open),
+			children: [/* @__PURE__ */ jsxs("summary", { children: [
+				/* @__PURE__ */ jsx(ChevronRight, {
+					size: 14,
+					className: "dsq-log-caret",
+					"aria-hidden": true
+				}),
+				/* @__PURE__ */ jsx("span", {
+					className: "dsq-log-time",
+					children: formatWhen(check.at)
+				}),
+				/* @__PURE__ */ jsx(Badge, {
+					variant: o.variant,
+					children: o.label
+				}),
+				showSquad && /* @__PURE__ */ jsx("span", {
+					className: "dsq-log-squad",
+					children: check.squad_name
+				}),
+				/* @__PURE__ */ jsx("span", {
+					className: "dsq-log-sum",
+					children: headline(check)
+				}),
+				/* @__PURE__ */ jsxs("span", {
+					className: "dsq-log-dur",
+					children: [check.trigger && check.trigger !== "scheduled" ? `${check.trigger} · ` : "", formatMs(check.duration_ms)]
+				})
+			] }), open && /* @__PURE__ */ jsx(CheckDetail, { check })]
+		})
+	});
+}
+function groupByMember(events) {
+	const groups = [];
+	for (const e of events) {
+		let g = groups.find((x) => x.member === e.member);
+		if (!g) {
+			g = {
+				member: e.member,
+				events: [],
+				end: null
+			};
+			groups.push(g);
+		}
+		if (e.kind === "member") g.end = e;
+		else g.events.push(e);
+	}
+	return groups;
+}
+function CheckDetail({ check }) {
+	const [copied, setCopied] = useState(false);
+	const groups = groupByMember(check.events);
+	async function copy() {
+		try {
+			await navigator.clipboard.writeText(JSON.stringify(check, null, 2));
+			setCopied(true);
+			window.setTimeout(() => setCopied(false), 1500);
+		} catch {
+			setCopied(false);
+		}
+	}
+	return /* @__PURE__ */ jsxs("div", {
+		className: "dsq-log-body",
+		children: [
+			check.error && /* @__PURE__ */ jsx("div", {
+				className: "dsq-log-error",
+				children: check.error_parts.length > 0 ? check.error_parts.map((p, i) => /* @__PURE__ */ jsxs("div", { children: [p.member && /* @__PURE__ */ jsx("div", {
+					className: "dsq-err-member",
+					children: MEMBER_TITLE$1[p.member] ?? p.member
+				}), /* @__PURE__ */ jsx("pre", { children: p.message })] }, i)) : /* @__PURE__ */ jsx("pre", { children: check.error })
+			}),
+			!check.has_events && /* @__PURE__ */ jsx("p", {
+				className: "dsq-hint",
+				children: "No event details for this check. Checks from before Delivery Squad 1.4 did not log their GitHub calls."
+			}),
+			check.truncated && /* @__PURE__ */ jsx("p", {
+				className: "dsq-hint dsq-warn",
+				children: "This check printed more than Kiro Crew keeps for one run, so its earliest events are missing."
+			}),
+			groups.map((g) => /* @__PURE__ */ jsxs("div", {
+				className: "dsq-log-member",
+				children: [/* @__PURE__ */ jsxs("div", {
+					className: "dsq-log-member-head",
+					children: [
+						/* @__PURE__ */ jsx("strong", { children: MEMBER_TITLE$1[g.member] ?? (g.member || "Squad") }),
+						g.end?.outcome && /* @__PURE__ */ jsx(Badge, {
+							variant: OUTCOME[g.end.outcome]?.variant ?? "muted",
+							children: OUTCOME[g.end.outcome]?.label ?? g.end.outcome
+						}),
+						g.end?.ms !== void 0 && /* @__PURE__ */ jsx("span", {
+							className: "dsq-hint",
+							children: formatMs(g.end.ms)
+						}),
+						g.end?.detail && /* @__PURE__ */ jsx("span", {
+							className: "dsq-log-detail",
+							children: g.end.detail
+						})
+					]
+				}), g.events.length > 0 && /* @__PURE__ */ jsx("ul", {
+					className: "dsq-ev-list",
+					children: g.events.map((e, i) => /* @__PURE__ */ jsx(EventLine, { event: e }, i))
+				})]
+			}, g.member || "squad")),
+			/* @__PURE__ */ jsxs("div", {
+				className: "dsq-log-foot",
+				children: [/* @__PURE__ */ jsxs("span", {
+					className: "dsq-hint dsq-mono",
+					children: ["run ", check.run_id || "unknown"]
+				}), /* @__PURE__ */ jsxs(Btn, {
+					onClick: () => void copy(),
+					children: [
+						/* @__PURE__ */ jsx(Copy, { size: 13 }),
+						" ",
+						copied ? "Copied" : "Copy check"
+					]
+				})]
+			})
+		]
+	});
+}
+function EventLine({ event: e }) {
+	if (e.kind === "gh") return /* @__PURE__ */ jsxs("li", {
+		className: `dsq-ev${e.ok === false ? " is-failed" : ""}`,
+		children: [
+			/* @__PURE__ */ jsx("span", {
+				className: "dsq-ev-time",
+				children: formatClock(e.at)
+			}),
+			/* @__PURE__ */ jsx("span", {
+				className: "dsq-ev-method",
+				children: e.method ?? "GET"
+			}),
+			/* @__PURE__ */ jsxs("span", {
+				className: "dsq-ev-main",
+				children: [
+					/* @__PURE__ */ jsx("code", {
+						className: "dsq-ev-path",
+						children: e.path
+					}),
+					e.sent && /* @__PURE__ */ jsxs("span", {
+						className: "dsq-hint",
+						children: ["sent ", e.sent]
+					}),
+					/* @__PURE__ */ jsxs("span", {
+						className: e.ok === false ? "dsq-err" : "dsq-hint",
+						children: [e.ok === false ? "failed: " : "→ ", e.result]
+					})
+				]
+			}),
+			/* @__PURE__ */ jsx("span", {
+				className: "dsq-ev-ms",
+				children: formatMs(e.ms)
+			})
+		]
+	});
+	if (e.kind === "session") return /* @__PURE__ */ jsxs("li", {
+		className: "dsq-ev",
+		children: [
+			/* @__PURE__ */ jsx("span", {
+				className: "dsq-ev-time",
+				children: formatClock(e.at)
+			}),
+			/* @__PURE__ */ jsx("span", {
+				className: "dsq-ev-method",
+				title: "Message to the member's agent session",
+				children: /* @__PURE__ */ jsx(MessageSquare, { size: 12 })
+			}),
+			/* @__PURE__ */ jsxs("span", {
+				className: "dsq-ev-main",
+				children: [/* @__PURE__ */ jsxs("span", { children: ["Asked agent session ", /* @__PURE__ */ jsx("code", { children: e.session })] }), e.text && /* @__PURE__ */ jsxs("span", {
+					className: "dsq-hint",
+					children: [
+						"“",
+						e.text,
+						"”",
+						e.chars ? ` (${e.chars} chars)` : ""
+					]
+				})]
+			}),
+			/* @__PURE__ */ jsx("span", { className: "dsq-ev-ms" })
+		]
+	});
+	return /* @__PURE__ */ jsxs("li", {
+		className: "dsq-ev",
+		children: [
+			/* @__PURE__ */ jsx("span", {
+				className: "dsq-ev-time",
+				children: formatClock(e.at)
+			}),
+			/* @__PURE__ */ jsx("span", {
+				className: "dsq-ev-method",
+				children: e.kind
+			}),
+			/* @__PURE__ */ jsx("span", {
+				className: "dsq-ev-main dsq-hint",
+				children: JSON.stringify(e)
+			}),
+			/* @__PURE__ */ jsx("span", { className: "dsq-ev-ms" })
+		]
+	});
+}
+// src/MorePage.tsx
+var SECTIONS = [{
+	key: "logs",
+	label: "Logs",
+	hint: "Checks, GitHub calls and results",
+	icon: /* @__PURE__ */ jsx(ScrollText, { size: 15 })
+}];
+function MorePage({ onBack }) {
+	const [section, setSection] = useState("logs");
+	const current = SECTIONS.find((s) => s.key === section) ?? SECTIONS[0];
+	return /* @__PURE__ */ jsxs("div", {
+		className: "dsq-more",
+		children: [/* @__PURE__ */ jsxs("header", {
+			className: "dsq-head",
+			children: [/* @__PURE__ */ jsxs(Btn, {
+				onClick: onBack,
+				"aria-label": "Back to squads",
+				children: [/* @__PURE__ */ jsx(ArrowLeft, { size: 14 }), " Squads"]
+			}), /* @__PURE__ */ jsx("div", {
+				className: "dsq-head-text",
+				children: /* @__PURE__ */ jsx("h1", { children: "More" })
+			})]
+		}), /* @__PURE__ */ jsxs("div", {
+			className: "dsq-more-body",
+			children: [/* @__PURE__ */ jsx("nav", {
+				className: "dsq-more-nav",
+				"aria-label": "More pages",
+				children: SECTIONS.map((s) => /* @__PURE__ */ jsxs("button", {
+					type: "button",
+					className: `dsq-more-item${s.key === section ? " is-current" : ""}`,
+					"aria-current": s.key === section ? "page" : void 0,
+					title: s.hint,
+					onClick: () => setSection(s.key),
+					children: [s.icon, /* @__PURE__ */ jsx("span", { children: s.label })]
+				}, s.key))
+			}), /* @__PURE__ */ jsx("main", {
+				className: "dsq-more-main",
+				"aria-label": current.label,
+				children: section === "logs" && /* @__PURE__ */ jsx(LogsPage, {})
+			})]
+		})]
+	});
+}
 // src/styles.ts
 var mono = "ui-monospace,SFMono-Regular,Menlo,monospace";
 var css = `
@@ -1259,6 +1746,57 @@ var css = `
 @keyframes dsq-spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.dsq-spin{animation:none}}
 .dsq-flow-arrow{display:flex;align-items:center;color:var(--muted,#656d76)}
+.dsq-more{display:flex;flex-direction:column;gap:14px}
+.dsq-more .dsq-head button{display:inline-flex;align-items:center;gap:6px}
+.dsq-more-body{display:grid;grid-template-columns:190px minmax(0,1fr);gap:16px;align-items:start}
+.dsq-more-nav{display:flex;flex-direction:column;gap:2px;position:sticky;top:8px;padding:6px;border:1px solid var(--border,#d0d7de);border-radius:10px;background:var(--card,transparent)}
+.dsq-more-item{display:flex;align-items:center;gap:8px;width:100%;padding:7px 10px;border:0;border-radius:7px;background:transparent;color:var(--muted,#656d76);font:inherit;font-size:13px;text-align:left;cursor:pointer}
+.dsq-more-item:hover{background:var(--bg-accent,#f6f8fa);color:var(--text,#1f2328)}
+.dsq-more-item.is-current{background:color-mix(in srgb,var(--accent,#6e56cf) 12%,transparent);color:var(--text,#1f2328);font-weight:600}
+.dsq-more-item.is-current svg{color:var(--accent,#6e56cf)}
+.dsq-more-main{min-width:0}
+.dsq-logs{display:flex;flex-direction:column;gap:10px}
+.dsq-logs-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.dsq-logs-head h2{margin:0 0 2px;font-size:16px}
+.dsq-logs-head button,.dsq-logs-more button,.dsq-log-foot button{display:inline-flex;align-items:center;gap:6px}
+.dsq-logs-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.dsq-logs-bar .dsq-select{min-width:160px}
+.dsq-seg{display:inline-flex;border:1px solid var(--border,#d0d7de);border-radius:8px;overflow:hidden}
+.dsq-seg button{padding:6px 12px;border:0;background:var(--bg-accent,#f6f8fa);color:var(--muted,#656d76);font:inherit;font-size:12px;cursor:pointer}
+.dsq-seg button+button{border-left:1px solid var(--border,#d0d7de)}
+.dsq-seg button.is-on{background:color-mix(in srgb,var(--accent,#6e56cf) 14%,var(--bg-accent,#f6f8fa));color:var(--text,#1f2328);font-weight:600}
+.dsq-logs-search{flex:1;min-width:200px;display:flex;align-items:center;gap:6px;color:var(--muted,#656d76)}
+.dsq-logs-search input{flex:1;min-width:0}
+.dsq-logs-more{display:flex;justify-content:center;padding-top:4px}
+.dsq-log-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;border:1px solid var(--border,#d0d7de);border-radius:10px;overflow:hidden;background:var(--card,transparent)}
+.dsq-log+.dsq-log{border-top:1px solid var(--border,#d0d7de)}
+.dsq-log summary{display:flex;align-items:center;gap:10px;padding:8px 12px;cursor:pointer;font-size:13px;list-style:none;color:var(--text,#1f2328)}
+.dsq-log summary::-webkit-details-marker{display:none}
+.dsq-log summary:hover{background:var(--bg-accent,#f6f8fa)}
+.dsq-log.is-failed{box-shadow:inset 3px 0 0 var(--danger,#cf222e)}
+.dsq-log.is-acted{box-shadow:inset 3px 0 0 var(--ok,#1a7f37)}
+.dsq-log-caret{flex:none;color:var(--muted,#656d76);transition:transform .12s}
+.dsq-log details[open] .dsq-log-caret{transform:rotate(90deg)}
+.dsq-log-time{flex:none;width:150px;font-variant-numeric:tabular-nums;font-size:12px;color:var(--muted,#656d76)}
+.dsq-log-squad{flex:none;max-width:180px;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dsq-log-sum{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dsq-log-dur{flex:none;font-size:12px;color:var(--muted,#656d76);font-variant-numeric:tabular-nums}
+.dsq-log-body{display:flex;flex-direction:column;gap:10px;padding:4px 12px 12px 36px;color:var(--text,#1f2328)}
+.dsq-log-error{display:flex;flex-direction:column;gap:6px}
+.dsq-log-error pre{margin:0;padding:8px 10px;border-radius:6px;background:var(--bg-accent,#f6f8fa);color:var(--text,#1f2328);border:1px solid color-mix(in srgb,var(--danger,#cf222e) 40%,var(--border,#d0d7de));font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;font-family:${mono}}
+.dsq-log-member{display:flex;flex-direction:column;gap:4px}
+.dsq-log-member-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}
+.dsq-log-detail{font-size:12px;color:var(--muted,#656d76);overflow-wrap:anywhere}
+.dsq-ev-list{list-style:none;margin:0;padding:0;border-left:2px solid var(--border,#d0d7de);margin-left:4px}
+.dsq-ev{display:grid;grid-template-columns:92px 44px minmax(0,1fr) auto;gap:8px;align-items:baseline;padding:3px 0 3px 10px;font-size:12px}
+.dsq-ev.is-failed{background:color-mix(in srgb,var(--danger,#cf222e) 7%,transparent)}
+.dsq-ev-time,.dsq-ev-ms{white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--muted,#656d76)}
+.dsq-ev-ms{text-align:right}
+.dsq-ev-method{font-family:${mono};font-size:11px;font-weight:600;color:var(--muted,#656d76);display:inline-flex;align-items:center}
+.dsq-ev-main{display:flex;flex-wrap:wrap;gap:2px 8px;align-items:baseline;min-width:0}
+.dsq-page code.dsq-ev-path{overflow-wrap:anywhere;font-size:11px}
+.dsq-log-foot{display:flex;align-items:center;justify-content:space-between;gap:10px}
+@media (max-width:720px){.dsq-more-body{grid-template-columns:1fr}.dsq-more-nav{flex-direction:row;position:static;overflow-x:auto}.dsq-more-item{width:auto}.dsq-log-time{width:auto}.dsq-log summary{flex-wrap:wrap}.dsq-ev{grid-template-columns:auto 1fr}.dsq-ev-time,.dsq-ev-ms{display:none}}
 @media (max-width:560px){.dsq-form{grid-template-columns:1fr}.dsq-steps li{min-width:100%}}
 `;
 // src/LinesPage.tsx
@@ -1394,6 +1932,13 @@ function LinesPage() {
 		}) : /* @__PURE__ */ jsx(ContentSkeleton, { rows: 6 })]
 	});
 	const editing = view.kind === "edit" ? state.lines.find((l) => l.id === view.id) ?? null : null;
+	if (view.kind === "more") return /* @__PURE__ */ jsxs("div", {
+		className: "dsq-page",
+		children: [/* @__PURE__ */ jsx("style", { children: css }), /* @__PURE__ */ jsx(MorePage, { onBack: () => {
+			setView({ kind: "list" });
+			refresh();
+		} })]
+	});
 	if (view.kind !== "list") return /* @__PURE__ */ jsxs("div", {
 		className: "dsq-page",
 		children: [/* @__PURE__ */ jsx("style", { children: css }), /* @__PURE__ */ jsx(Wizard, {
@@ -1429,10 +1974,17 @@ function LinesPage() {
 						className: "dsq-head-text",
 						children: /* @__PURE__ */ jsx("h1", { children: "Delivery Squad" })
 					}),
-					state.lines.length > 0 && /* @__PURE__ */ jsxs(Btn, {
-						primary: true,
-						onClick: () => setView({ kind: "create" }),
-						children: [/* @__PURE__ */ jsx(Plus, { size: 14 }), " New squad"]
+					/* @__PURE__ */ jsxs("div", {
+						className: "dsq-actions",
+						children: [/* @__PURE__ */ jsxs(Btn, {
+							onClick: () => setView({ kind: "more" }),
+							title: "Logs and other advanced pages",
+							children: [/* @__PURE__ */ jsx(Ellipsis, { size: 14 }), " More"]
+						}), state.lines.length > 0 && /* @__PURE__ */ jsxs(Btn, {
+							primary: true,
+							onClick: () => setView({ kind: "create" }),
+							children: [/* @__PURE__ */ jsx(Plus, { size: 14 }), " New squad"]
+						})]
 					})
 				]
 			}),

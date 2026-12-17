@@ -1,8 +1,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
-import { Check, ChevronRight, CircleDot, Clock, Copy, FolderGit2, Pencil, Play, Plus, RefreshCw, Square, Trash2, X } from 'lucide-react'
+import { Check, ChevronRight, CircleDot, Clock, Copy, Ellipsis, FolderGit2, Pencil, Play, Plus, RefreshCw, Square, Trash2, X } from 'lucide-react'
 import { Badge, Btn, Card, ContentSkeleton, EmptyState, ErrorNotice, Input } from '@kirocrew/app-sdk/ui'
 import SquadIcon from './SquadIcon'
 import Wizard from './Wizard'
+import MorePage from './MorePage'
 import { FLOW } from './personas'
 import { css } from './styles'
 import {
@@ -43,7 +44,7 @@ function formatTime(iso: string | null): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-type View = { kind: 'list' } | { kind: 'create' } | { kind: 'edit'; id: string }
+type View = { kind: 'list' } | { kind: 'create' } | { kind: 'edit'; id: string } | { kind: 'more' }
 
 export default function LinesPage() {
   const [state, setState] = useState<State | null>(null)
@@ -153,6 +154,15 @@ export default function LinesPage() {
 
   const editing = view.kind === 'edit' ? state.lines.find((l) => l.id === view.id) ?? null : null
 
+  if (view.kind === 'more') {
+    return (
+      <div className="dsq-page">
+        <style>{css}</style>
+        <MorePage onBack={() => { setView({ kind: 'list' }); void refresh() }} />
+      </div>
+    )
+  }
+
   if (view.kind !== 'list') {
     return (
       <div className="dsq-page">
@@ -187,9 +197,12 @@ export default function LinesPage() {
         <div className="dsq-head-text">
           <h1>Delivery Squad</h1>
         </div>
-        {state.lines.length > 0 && (
-          <Btn primary onClick={() => setView({ kind: 'create' })}><Plus size={14} /> New squad</Btn>
-        )}
+        <div className="dsq-actions">
+          <Btn onClick={() => setView({ kind: 'more' })} title="Logs and other advanced pages"><Ellipsis size={14} /> More</Btn>
+          {state.lines.length > 0 && (
+            <Btn primary onClick={() => setView({ kind: 'create' })}><Plus size={14} /> New squad</Btn>
+          )}
+        </div>
       </header>
 
       {error && <ErrorNotice message={error} variant="inline" />}

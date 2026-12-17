@@ -13,6 +13,10 @@ from .lines import CronUnavailable, GitHubError, NotFound, LineService
 logger = logging.getLogger("kirocrew.app.delivery-squad")
 _MAX_BODY = 64 * 1024
 _RESTORE_DELAY_SECS = 15.0
+# Kiro Crew's run history keeps 100 runs per schedule (a few hours at a 2-minute
+# interval), and an app reload replaces the schedules, so copy new runs into the
+# event log regularly rather than only when the Logs page is open.
+_INGEST_EVERY_SECS = 300.0
 _tasks: set[Any] = set()
 
 
@@ -96,8 +100,32 @@ def _schedule_restore(ctx: Any) -> None:
     task.add_done_callback(_tasks.discard)
 
 
+def _schedule_ingest(ctx: Any) -> None:
+    if getattr(ctx, "cron", None) is None or not getattr(ctx, "data_dir", None):
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+
+    async def ingest() -> None:
+        while True:
+            await asyncio.sleep(_INGEST_EVERY_SECS)
+            try:
+                await LineService(ctx).ingest_events()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.debug("delivery-squad event ingest failed", exc_info=True)
+
+    task = loop.create_task(ingest())
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+
+
 def register_routes(ctx: Any) -> list[Route]:
     _schedule_restore(ctx)
+    _schedule_ingest(ctx)
     return [
         Route("POST", "/state", _route("state")),
         Route("POST", "/repos", _route("repos")),
@@ -107,6 +135,7 @@ def register_routes(ctx: Any) -> list[Route]:
         Route("POST", "/rename", _route("rename")),
         Route("POST", "/tasks", _route("tasks")),
         Route("POST", "/errors", _route("errors")),
+        Route("POST", "/logs", _route("logs")),
         Route("POST", "/delete", _route("delete")),
         Route("POST", "/start", _route("start")),
         Route("POST", "/stop", _route("stop")),

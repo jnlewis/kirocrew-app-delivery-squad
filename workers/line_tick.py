@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sys
+import time
 from pathlib import Path
 
 from kiro_crew.cron_script import Report, Skip
@@ -59,14 +61,21 @@ def run(ctx) -> None:
     for role, module in PARTS:
         if not isinstance(parts.get(role), dict):
             continue
+        started = time.monotonic()
+        outcome, detail = "idle", ""
         try:
             module.run(_PartContext(ctx, json.dumps(parts[role])))
         except Skip:
-            continue
+            pass
         except Report as rep:
-            reports.append(str(getattr(rep, "message", rep)))
+            detail = str(getattr(rep, "message", rep))
+            reports.append(detail)
+            outcome = "acted"
         except Exception as exc:  # one persona's failure must not skip the others
-            errors.append(f"{role}: {type(exc).__name__}: {str(exc)[:400]}")
+            detail = f"{type(exc).__name__}: {str(exc)[:400]}"
+            errors.append(f"{role}: {detail}")
+            outcome = "failed"
+        _event(role, outcome, detail, round((time.monotonic() - started) * 1000))
 
     if errors:
         done = f" (also: {'; '.join(reports)})" if reports else ""
@@ -74,6 +83,16 @@ def run(ctx) -> None:
     if not reports:
         raise Skip()
     raise Report("\n".join(reports))
+
+
+def _event(member: str, outcome: str, detail: str, ms: int) -> None:
+    record = {"t": round(time.time(), 3), "kind": "member", "member": member,
+              "outcome": outcome, "detail": detail[:600], "ms": ms}
+    try:
+        sys.stdout.write("DSQ-EVENT " + json.dumps(record, separators=(",", ":")) + "\n")
+        sys.stdout.flush()
+    except Exception:
+        pass
 
 
 class _PartContext:
