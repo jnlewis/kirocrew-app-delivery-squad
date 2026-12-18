@@ -1689,10 +1689,10 @@ def test_owners_only_means_the_owner_or_an_org_admin(monkeypatch):
 
 
 def test_whitelist_adds_to_the_owners_and_anyone_lets_everyone_in(monkeypatch):
-    squad, cfg, fake, _ = _access_cfg("list", allowlist=["Wei"], admins={"lead"})
+    squad, cfg, fake, _ = _access_cfg("list", allowlist=["Alex"], admins={"lead"})
     monkeypatch.setattr(squad, "gh", fake)
-    assert squad.allowed(cfg, "wei") and squad.allowed(cfg, "lead") and not squad.allowed(cfg, "stranger")
-    assert "whitelisted users (wei)" in squad.who_may(cfg)
+    assert squad.allowed(cfg, "alex") and squad.allowed(cfg, "lead") and not squad.allowed(cfg, "stranger")
+    assert "whitelisted users (alex)" in squad.who_may(cfg)
     squad, cfg, fake, calls = _access_cfg("anyone")
     monkeypatch.setattr(squad, "gh", fake)
     assert squad.allowed(cfg, "stranger") and calls == []
@@ -1700,13 +1700,13 @@ def test_whitelist_adds_to_the_owners_and_anyone_lets_everyone_in(monkeypatch):
 
 def test_org_repo_issues_start_for_admins_and_anyone_mode(monkeypatch):
     from kiro_crew.cron_script import Report, Skip
-    for access, author, starts in (("owners", "weisintheraisin", False), ("owners", "boss", True),
-                                   ("anyone", "weisintheraisin", True)):
+    for access, author, starts in (("owners", "jordan-ellis", False), ("owners", "boss", True),
+                                   ("anyone", "jordan-ellis", True)):
         fake = FakeGitHub([_issue(1, author=author)])
         fake.admins = {"boss"}
         an = _load("gh_analyst")
         monkeypatch.setattr(an.squad, "gh", fake)
-        ctx = SessionCtx(json.dumps({"issue_repo": "kirohero-community/tracker", "code_repos": ["kirohero-community/tracker"],
+        ctx = SessionCtx(json.dumps({"issue_repo": "acme-labs/tracker", "code_repos": ["acme-labs/tracker"],
                                      "access": access}))
         if starts:
             with pytest.raises(Report):
@@ -1719,20 +1719,20 @@ def test_org_repo_issues_start_for_admins_and_anyone_mode(monkeypatch):
 def test_squads_from_before_security_keep_their_approvers_as_a_whitelist():
     old = {**validate_line(line()), "running": False, "created_at": "x", "updated_at": "x"}
     old.pop("access"), old.pop("allowlist")
-    with_lists = {**old, "developer": {**old["developer"], "approvers": ["wei", "lead"]},
+    with_lists = {**old, "developer": {**old["developer"], "approvers": ["alex", "lead"]},
                   "reviewer": {**old["reviewer"], "approvers": ["lead"]}}
     doc = load_document({"version": 2, "lines": {"al-00000030": with_lists, "al-00000031": {**old, "name": "Other",
                          "code_repos": ["me/other"], "issue_repo": "me/other"}}})
     a, b = doc["lines"]["al-00000030"], doc["lines"]["al-00000031"]
-    assert a["access"] == "list" and a["allowlist"] == ["wei", "lead"] and "approvers" not in a["developer"]
+    assert a["access"] == "list" and a["allowlist"] == ["alex", "lead"] and "approvers" not in a["developer"]
     assert b["access"] == "owners" and b["allowlist"] == []
     msg = json.loads(script_message({"id": "al-00000030", **a}))
-    assert all(p["access"] == "list" and p["allowlist"] == ["wei", "lead"] and "approvers" not in p for p in msg.values())
+    assert all(p["access"] == "list" and p["allowlist"] == ["alex", "lead"] and "approvers" not in p for p in msg.values())
 
 
 def test_security_setting_is_validated():
     assert validate_line(line())["access"] == "owners"
-    assert validate_line(line(access="list", allowlist=["@Wei", "wei", "lead"]))["allowlist"] == ["Wei", "lead"]
+    assert validate_line(line(access="list", allowlist=["@Alex", "alex", "lead"]))["allowlist"] == ["Alex", "lead"]
     with pytest.raises(ValidationError):
         validate_line(line(access="everyone"))
     with pytest.raises(ValidationError, match="not a GitHub login"):

@@ -1232,7 +1232,7 @@ function SecurityPanel({ issueRepo, access, onAccess, allowlist, onAllowlist, re
 				className: "dsq-field",
 				children: ["Whitelist users (GitHub user names, separated by commas)", /* @__PURE__ */ jsx(Input, {
 					value: allowlist,
-					placeholder: "e.g. weisintheraisin, octocat",
+					placeholder: "e.g. alex-rivera, sam-okafor",
 					spellCheck: false,
 					onChange: (e) => onAllowlist(e.target.value)
 				})]

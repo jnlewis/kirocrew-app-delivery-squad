@@ -626,7 +626,7 @@ function SecurityPanel({ issueRepo, access, onAccess, allowlist, onAllowlist, re
       )}
       {access === 'list' && (
         <label className="dsq-field">Whitelist users (GitHub user names, separated by commas)
-          <Input value={allowlist} placeholder="e.g. weisintheraisin, octocat" spellCheck={false}
+          <Input value={allowlist} placeholder="e.g. alex-rivera, sam-okafor" spellCheck={false}
             onChange={(e) => onAllowlist(e.target.value)} />
         </label>
       )}
