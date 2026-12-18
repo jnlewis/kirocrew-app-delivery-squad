@@ -270,6 +270,11 @@ export const css = `
 .dsq-security .dsq-radio-list{background:var(--card,transparent)}
 .dsq-security-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:600}
 .dsq-repo-desc.dsq-wrap{white-space:normal}
+.dsq-flow-chip .dsq-eng-title:has(.dsq-chip-name){flex-wrap:nowrap;align-items:flex-start;white-space:normal}
+.dsq-chip-name{min-width:0}
+.dsq-flow-divider{flex:none;align-self:stretch;width:1px;margin:0 6px;background:var(--border,#d0d7de)}
+.dsq-flow-sep{display:flex;align-items:center;gap:10px;padding:14px 0;font-size:12px;color:var(--muted,#656d76)}
+.dsq-flow-sep::before,.dsq-flow-sep::after{content:"";flex:1;height:1px;background:var(--border,#d0d7de)}
 @media (max-width:720px){.dsq-more-body{grid-template-columns:1fr}.dsq-more-nav{flex-direction:row;position:static;overflow-x:auto}.dsq-more-item{width:auto}.dsq-log-time{width:auto}.dsq-log summary{flex-wrap:wrap}.dsq-ev{grid-template-columns:auto 1fr}.dsq-ev-time,.dsq-ev-ms{display:none}.dsq-dbg-decision,.dsq-dbg summary{grid-template-columns:auto 1fr}.dsq-dbg-body{padding-left:0}}
 @media (max-width:560px){.dsq-steer-body{padding-left:12px}.dsq-form{grid-template-columns:1fr}.dsq-steps li{min-width:100%}}
 `

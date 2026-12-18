@@ -306,9 +306,10 @@ var FLOW = [
 	},
 	{
 		key: "product",
-		title: "Product Manager",
+		title: "Technical Product Manager",
 		icon: /* @__PURE__ */ jsx(ChartColumn, { size: 16 }),
-		description: "Reviews business and application metrics and suggests future improvements."
+		description: "Oversees the whole product, from what it does to how it is built, and regularly suggests improvements.",
+		oversees: true
 	}
 ];
 var persona = (key) => FLOW.find((p) => p.key === key);
@@ -377,13 +378,11 @@ var WIZARD_FLOW = [
 	{
 		kind: "persona",
 		meta: persona("tester"),
-		step: 5,
-		next: { text: "then" }
+		step: 5
 	},
 	{
 		kind: "persona",
-		meta: persona("product"),
-		step: 6
+		meta: persona("product")
 	}
 ];
 var ACTIVE = FLOW.filter((p) => !!p.role);
@@ -699,7 +698,7 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 										[item.meta.key]: v
 									}))
 								}) : item.meta.role ? /* @__PURE__ */ jsx(PersonaForm, {
-									step: item.step,
+									step: item.step ?? 0,
 									meta: item.meta,
 									draft: engineers[item.meta.role],
 									models,
@@ -708,7 +707,11 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 									step: item.step,
 									meta: item.meta
 								});
-								return /* @__PURE__ */ jsxs(Fragment, { children: [i > 0 && /* @__PURE__ */ jsx(FlowConnector, { connector: WIZARD_FLOW[i - 1].next }), /* @__PURE__ */ jsx("li", { children: card })] }, p.key);
+								return /* @__PURE__ */ jsxs(Fragment, { children: [i > 0 && (item.kind === "persona" && item.meta.oversees ? /* @__PURE__ */ jsx("li", {
+									className: "dsq-flow-sep",
+									role: "separator",
+									children: /* @__PURE__ */ jsx("span", { children: "Oversees the whole squad" })
+								}) : /* @__PURE__ */ jsx(FlowConnector, { connector: WIZARD_FLOW[i - 1].next })), /* @__PURE__ */ jsx("li", { children: card })] }, p.key);
 							})
 						}),
 						/* @__PURE__ */ jsxs("details", {
@@ -1000,7 +1003,7 @@ function FuturePersona({ step, meta }) {
 		children: [/* @__PURE__ */ jsxs("div", {
 			className: "dsq-persona-head",
 			children: [
-				/* @__PURE__ */ jsx("span", {
+				step !== void 0 && /* @__PURE__ */ jsx("span", {
 					className: "dsq-flow-n",
 					children: step
 				}),
@@ -2553,6 +2556,11 @@ var css = `
 .dsq-security .dsq-radio-list{background:var(--card,transparent)}
 .dsq-security-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:600}
 .dsq-repo-desc.dsq-wrap{white-space:normal}
+.dsq-flow-chip .dsq-eng-title:has(.dsq-chip-name){flex-wrap:nowrap;align-items:flex-start;white-space:normal}
+.dsq-chip-name{min-width:0}
+.dsq-flow-divider{flex:none;align-self:stretch;width:1px;margin:0 6px;background:var(--border,#d0d7de)}
+.dsq-flow-sep{display:flex;align-items:center;gap:10px;padding:14px 0;font-size:12px;color:var(--muted,#656d76)}
+.dsq-flow-sep::before,.dsq-flow-sep::after{content:"";flex:1;height:1px;background:var(--border,#d0d7de)}
 @media (max-width:720px){.dsq-more-body{grid-template-columns:1fr}.dsq-more-nav{flex-direction:row;position:static;overflow-x:auto}.dsq-more-item{width:auto}.dsq-log-time{width:auto}.dsq-log summary{flex-wrap:wrap}.dsq-ev{grid-template-columns:auto 1fr}.dsq-ev-time,.dsq-ev-ms{display:none}.dsq-dbg-decision,.dsq-dbg summary{grid-template-columns:auto 1fr}.dsq-dbg-body{padding-left:0}}
 @media (max-width:560px){.dsq-steer-body{padding-left:12px}.dsq-form{grid-template-columns:1fr}.dsq-steps li{min-width:100%}}
 `;
@@ -2969,21 +2977,24 @@ function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks
 				className: "dsq-flow-row",
 				"aria-label": "Members",
 				children: FLOW.map((p, i) => {
-					const arrow = i > 0 && /* @__PURE__ */ jsx("li", {
+					const arrow = i > 0 && (p.oversees ? /* @__PURE__ */ jsx("li", {
+						className: "dsq-flow-divider",
+						role: "separator",
+						"aria-hidden": true
+					}) : /* @__PURE__ */ jsx("li", {
 						className: "dsq-flow-arrow",
 						"aria-hidden": true,
 						children: /* @__PURE__ */ jsx(ChevronRight, { size: 16 })
-					});
+					}));
 					if (!p.role) return /* @__PURE__ */ jsxs(Fragment, { children: [arrow, /* @__PURE__ */ jsxs("li", {
 						className: "dsq-eng dsq-flow-chip is-future",
 						"aria-disabled": true,
 						children: [/* @__PURE__ */ jsxs("div", {
 							className: "dsq-eng-title",
-							children: [
-								p.icon,
-								" ",
-								p.title
-							]
+							children: [p.icon, /* @__PURE__ */ jsx("span", {
+								className: "dsq-chip-name",
+								children: p.title
+							})]
 						}), /* @__PURE__ */ jsx("div", {
 							className: "dsq-hint",
 							children: "Coming later"

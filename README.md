@@ -35,7 +35,8 @@ through new issues the way a small delivery team would:
 
 You stay in charge of the two steps that matter: approving a plan (reply `/approve`)
 and merging the pull request. Either one can be handed to the squad instead.
-**Release Manager**, **Tester** and **Product Manager** are on the way.
+**Release Manager** and **Tester** are on the way, and later a **Technical Product Manager**
+that oversees the whole product and regularly suggests improvements.
 
 - **Talk to it.** Mention `@analyst` or `@developer` on an issue, or `@reviewer` on a
   pull request, and that member answers in a comment.

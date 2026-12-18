@@ -13,6 +13,8 @@ export interface PersonaMeta {
   /** The @handle an approver can use, and where to write it. */
   mention?: { handle: string; where: string }
   limit?: { key: 'max_builds' | 'max_rounds'; label: string; fallback: number }
+  /** Not a step in the flow: watches over the whole squad, shown after a separator. */
+  oversees?: boolean
 }
 
 /** A squad's members, top to bottom. Personas without a role are future state. */
@@ -60,9 +62,10 @@ export const FLOW: PersonaMeta[] = [
   },
   {
     key: 'product',
-    title: 'Product Manager',
+    title: 'Technical Product Manager',
     icon: <ChartColumn size={16} />,
-    description: 'Reviews business and application metrics and suggests future improvements.',
+    description: 'Oversees the whole product, from what it does to how it is built, and regularly suggests improvements.',
+    oversees: true,
   },
 ]
 
@@ -85,7 +88,7 @@ export interface Connector {
 }
 
 export type WizardItem =
-  | { kind: 'persona'; meta: PersonaMeta; step: number; next?: Connector }
+  | { kind: 'persona'; meta: PersonaMeta; step?: number; next?: Connector }
   | { kind: 'gate'; meta: GateMeta; next?: Connector }
 
 const persona = (key: string) => FLOW.find((p) => p.key === key)!
@@ -120,8 +123,8 @@ export const WIZARD_FLOW: WizardItem[] = [
     next: { text: 'then' },
   },
   { kind: 'persona', meta: persona('release'), step: 4, next: { text: 'then' } },
-  { kind: 'persona', meta: persona('tester'), step: 5, next: { text: 'then' } },
-  { kind: 'persona', meta: persona('product'), step: 6 },
+  { kind: 'persona', meta: persona('tester'), step: 5 },
+  { kind: 'persona', meta: persona('product') },
 ]
 
 export const ACTIVE: (PersonaMeta & { role: Role })[] = FLOW.filter((p): p is PersonaMeta & { role: Role } => !!p.role)

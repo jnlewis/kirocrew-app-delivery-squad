@@ -302,11 +302,13 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
                 const card = item.kind === 'gate'
                   ? <HumanGate meta={item.meta} bypassed={bypass[item.meta.key]} onBypass={(v) => setBypass((b) => ({ ...b, [item.meta.key]: v }))} />
                   : item.meta.role
-                    ? <PersonaForm step={item.step} meta={item.meta} draft={engineers[item.meta.role]} models={models} onChange={(patch) => setEng(item.meta.role!, patch)} />
+                    ? <PersonaForm step={item.step ?? 0} meta={item.meta} draft={engineers[item.meta.role]} models={models} onChange={(patch) => setEng(item.meta.role!, patch)} />
                     : <FuturePersona step={item.step} meta={item.meta} />
                 return (
                   <Fragment key={p.key}>
-                    {i > 0 && <FlowConnector connector={WIZARD_FLOW[i - 1].next} />}
+                    {i > 0 && (item.kind === 'persona' && item.meta.oversees
+                      ? <li className="dsq-flow-sep" role="separator"><span>Oversees the whole squad</span></li>
+                      : <FlowConnector connector={WIZARD_FLOW[i - 1].next} />)}
                     <li>{card}</li>
                   </Fragment>
                 )
@@ -473,11 +475,11 @@ function HumanGate({ meta, bypassed, onBypass }: { meta: GateMeta; bypassed: boo
   )
 }
 
-function FuturePersona({ step, meta }: { step: number; meta: PersonaMeta }) {
+function FuturePersona({ step, meta }: { step?: number; meta: PersonaMeta }) {
   return (
     <div className="dsq-eng dsq-persona is-future" aria-disabled>
       <div className="dsq-persona-head">
-        <span className="dsq-flow-n">{step}</span>
+        {step !== undefined && <span className="dsq-flow-n">{step}</span>}
         <span className="dsq-eng-title">{meta.icon} {meta.title}</span>
         <Badge variant="muted">Coming later</Badge>
       </div>

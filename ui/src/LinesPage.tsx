@@ -360,13 +360,15 @@ function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks
       </div>
       <ol className="dsq-flow-row" aria-label="Members">
         {FLOW.map((p, i) => {
-          const arrow = i > 0 && <li className="dsq-flow-arrow" aria-hidden><ChevronRight size={16} /></li>
+          const arrow = i > 0 && (p.oversees
+            ? <li className="dsq-flow-divider" role="separator" aria-hidden />
+            : <li className="dsq-flow-arrow" aria-hidden><ChevronRight size={16} /></li>)
           if (!p.role) {
             return (
               <Fragment key={p.key}>
                 {arrow}
                 <li className="dsq-eng dsq-flow-chip is-future" aria-disabled>
-                  <div className="dsq-eng-title">{p.icon} {p.title}</div>
+                  <div className="dsq-eng-title">{p.icon}<span className="dsq-chip-name">{p.title}</span></div>
                   <div className="dsq-hint">Coming later</div>
                 </li>
               </Fragment>
