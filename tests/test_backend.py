@@ -1816,3 +1816,28 @@ def test_people_mentions_ignore_the_squad_handles_and_emails():
     c = {"body": "@developer thoughts? cc @Riley-Chen and @maint, mail me at a@b.co"}
     assert squad.people_mentioned(c) == ["Riley-Chen", "maint"]
     assert "owns the request" in squad.comment_rules(squad.Cfg(json.dumps({"issue_repo": "me/x"})))
+
+
+# ── the reviewer checks the business logic ───────────────────────────────────
+
+
+def test_review_checks_each_story_against_the_agreed_scope():
+    rev = _load("gh_reviewer")
+    r = rev.Cfg(json.dumps({"issue_repo": "me/tracker", "code_repos": ["me/api"]}))
+    text = rev.review_prompt(r, "me/api", 7, 3, 1)
+    assert "AGREED SCOPE" in text and "the LAST one before `/approve` is the approved plan" in text
+    assert "every later decision in the thread" in text and "follow the plan" in text
+    assert "**met**, **missing**" in text and "A missing criterion is a BLOCKING problem" in text
+    assert "a story left out by agreement is not" in text and "nobody asked for" in text
+    assert '"Requirements:"' in text
+    steps = [int(line.split(".")[0]) for line in text.splitlines() if line[:2].rstrip(".").isdigit() and line[1] == "."]
+    assert steps == list(range(1, 10))
+
+
+def test_workers_refer_to_squad_comments_by_role():
+    from workers import squad_common as squad
+    rules = squad.comment_rules(squad.Cfg(json.dumps({"issue_repo": "me/x"})))
+    assert "come from the squad's own workers" in rules and "never thank or address that account" in rules
+    dev = _load("gh_developer")
+    d = dev.Cfg(json.dumps({"issue_repo": "me/tracker", "code_repos": ["me/api"]}))
+    assert "never thank or address that account" in dev.review_reply_prompt(d, "me/api", 7, 3, 1)

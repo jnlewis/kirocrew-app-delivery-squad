@@ -78,28 +78,38 @@ def review_prompt(cfg: Cfg, repo: str, n: int, pr: int, rnd: int) -> str:
 which implements issue {cfg.issue_repo}#{n}. You are an INDEPENDENT reviewer: you did not
 write this code, and your job is to find real problems, not to be agreeable.
 
-1. Read the issue, the analyst's user stories (the comment whose first line is
-   `{squad.STORIES_MARK}`) and the approved plan (the comment with `{squad.PLAN_MARK}`):
-   `gh issue view {n} --repo {cfg.issue_repo} --comments`. Then read the PR description,
-   diff, and every earlier review round and developer response
-   (`gh pr view {pr} --repo {repo} --comments`, `gh pr diff {pr} --repo {repo}`).
+1. Read the whole issue thread: `gh issue view {n} --repo {cfg.issue_repo} --comments`. It has
+   the analyst's user stories (first line `{squad.STORIES_MARK}`), one or more developer plans
+   (`{squad.PLAN_MARK}`; the LAST one before `/approve` is the approved plan) and the people's
+   comments in between. Then read the PR description, diff, and every earlier review round
+   and developer response (`gh pr view {pr} --repo {repo} --comments`, `gh pr diff {pr} --repo {repo}`).
    The plan may span several code repositories ({", ".join(cfg.code_repos)}); review
    only this PR's part, but flag anything it breaks for a sibling PR.
-2. Check the code out in your own worktree and run the project's build/lint/tests:
+2. Work out the AGREED SCOPE before you judge the code: start from the user stories and their
+   "Done when" criteria, then apply every later decision in the thread in order (a story or
+   feature dropped, added back or changed, a rule such as an ordering). The approved plan is
+   the final word on scope. Where the stories and the approved plan disagree, follow the plan,
+   and note the difference only if the thread never settled it.
+3. Check the code out in your own worktree and run the project's build/lint/tests:
    clone `{clone}` if missing (`gh repo clone {repo} {clone}`), then
    `git -C {clone} fetch origin +pull/{pr}/head:{ref}` and either
    `git -C {clone} worktree add --detach {wt} {ref}` or, if `{wt}` exists,
    `git -C {wt} checkout --detach {ref}`. Use that ref, never FETCH_HEAD: other reviews
    share this clone. Never commit or push from it.
-3. Review for correctness against the acceptance criteria and plan, bugs, security,
-   maintainability, and whether the stated verification is real. Separate BLOCKING
-   problems from non-blocking suggestions; only blocking problems justify asking for changes.
-4. For line-specific findings, post inline comments: `gh api repos/{repo}/pulls/{pr}/comments`
+4. Check the business logic: for each story in the agreed scope, go through its "Done when"
+   criteria and decide from the code and tests whether the PR meets them. Mark each story
+   **met**, **missing** (some criterion is not done, or done wrongly) or **left out** (dropped by
+   agreement, or the plan puts it in a sibling PR). A missing criterion is a BLOCKING problem;
+   a story left out by agreement is not. Also flag work the PR adds that nobody asked for.
+5. Then review for bugs, security, maintainability, and whether the stated verification is
+   real. Separate BLOCKING problems from non-blocking suggestions; only blocking problems
+   justify asking for changes.
+6. For line-specific findings, post inline comments: `gh api repos/{repo}/pulls/{pr}/comments`
    with `commit_id` (the PR head SHA), `path`, `line`, `side=RIGHT` and a body whose first
    line is `<!-- kc-agent -->`, then one or two plain sentences: the problem and the fix.
-5. On later rounds, weigh each developer "Disagree" argument honestly. Drop a point the
+7. On later rounds, weigh each developer "Disagree" argument honestly. Drop a point the
    developer refuted; keep it, with your counter-argument, if they did not.
-6. Post ONE summary comment (`gh pr comment {pr} --repo {repo} --body-file <file>`) whose
+8. Post ONE summary comment (`gh pr comment {pr} --repo {repo} --body-file <file>`) whose
    first line is exactly `<!-- kc-agent:review round={rnd} verdict=VERDICT -->`, VERDICT being:
    - `approve`: no blocking problems remain;
    - `changes`: blocking problems remain that the developer can fix;
@@ -112,9 +122,12 @@ write this code, and your job is to find real problems, not to be agreeable.
    - `changes`: "A few things need fixing before this can merge." then the must-fix
      problems as a short numbered list, one line each;
    - `human`: what exactly a human needs to decide, in one or two sentences.
+   Then a short list that starts with "Requirements:", one line per story in the agreed
+   scope: its number and a few words, then met, missing or left out (and, for left out, why,
+   such as "dropped in the thread").
    Add optional suggestions, if any, as a separate short list that starts with "Optional:".
    End with one line on what you ran and whether it passed.
-7. Immediately after the summary comment posts, set the PR status to match your verdict:
+9. Immediately after the summary comment posts, set the PR status to match your verdict:
    - `approve`: {squad.relabel(repo, "pr", pr, squad.P_UNDER, squad.P_OK)}
    - `changes`: {squad.relabel(repo, "pr", pr, squad.P_UNDER, squad.P_HUMAN if last else squad.P_CHANGES)}
    - `human`: {squad.relabel(repo, "pr", pr, squad.P_UNDER, squad.P_HUMAN)}
