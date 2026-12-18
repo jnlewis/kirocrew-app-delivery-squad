@@ -197,7 +197,8 @@ def validate_line(raw: Any, base: dict[str, Any] | None = None) -> dict[str, Any
     """Validate the user-editable fields of a line. Identity and state are not editable."""
     if not isinstance(raw, dict):
         raise ValidationError("squad must be an object")
-    allowed = {"name", "code_repos", "issue_repo", "interval_secs", "workspace", "clone_layout", "require_label", *GATES, *ROLES}
+    allowed = {"name", "code_repos", "issue_repo", "interval_secs", "workspace", "clone_layout", "require_label",
+               "steering", "guardrails", *GATES, *ROLES}
     unknown = set(raw) - allowed
     if unknown:
         raise ValidationError(f"unknown fields: {', '.join(sorted(unknown))}")
@@ -222,6 +223,10 @@ def validate_line(raw: Any, base: dict[str, Any] | None = None) -> dict[str, Any
     name = validate_name(raw.get("name", base.get("name")) or issue.split("/")[1])
 
     interval = raw.get("interval_secs", base.get("interval_secs", DEFAULT_INTERVAL))
+    # Steering and guardrails for every worker; each worker can add its own.
+    steering = raw.get("steering", base.get("steering", ""))
+    if not isinstance(steering, str) or len(steering) > MAX_STEERING or "\0" in steering:
+        raise ValidationError(f"steering for all workers must be at most {MAX_STEERING} characters")
     out = {
         "name": name,
         "code_repos": code,
@@ -231,6 +236,8 @@ def validate_line(raw: Any, base: dict[str, Any] | None = None) -> dict[str, Any
         "clone_layout": layout,
         "require_label": _bool(raw.get("require_label", base.get("require_label", False)), "Label filter"),
         **{gate: _bool(raw.get(gate, base.get(gate, False)), title) for gate, title in GATES.items()},
+        "steering": steering.strip(),
+        "guardrails": _lines(raw.get("guardrails", base.get("guardrails", [])), "guardrails for all workers"),
     }
     for role in ROLES:
         out[role] = validate_engineer(raw.get(role, {}), role, base.get(role))
@@ -274,7 +281,8 @@ def new_line(fields: dict[str, Any]) -> dict[str, Any]:
 
 def _upgrade_record(rec: dict[str, Any]) -> dict[str, Any]:
     """Accept a v0.2/v0.3 record: interval per engineer, ``builder`` for the developer, no analyst."""
-    out = {k: rec[k] for k in ("name", "code_repos", "issue_repo", "interval_secs", "workspace", "clone_layout", "require_label", *GATES) if k in rec}
+    out = {k: rec[k] for k in ("name", "code_repos", "issue_repo", "interval_secs", "workspace", "clone_layout",
+                               "require_label", "steering", "guardrails", *GATES) if k in rec}
     rec = {**rec, "developer": rec.get("developer") or rec.get("builder") or {}}
     if "workspace" not in out:
         # Before v0.8 each member had its own workspace and clones sat at <workspace>/<repo>.
@@ -349,6 +357,8 @@ def _part(line: dict[str, Any], role: str) -> dict[str, Any]:
         "poll_secs": line["interval_secs"],
         "steering": e["steering"],
         "guardrails": e["guardrails"],
+        "shared_steering": line.get("steering", ""),
+        "shared_guardrails": line.get("guardrails", []),
     }
     if role in LIMITS:
         key = LIMITS[role][0]

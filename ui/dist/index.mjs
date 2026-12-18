@@ -1,6 +1,6 @@
 import { useAppApi, useLanguageGeneration } from "@kirocrew/app-sdk";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowLeft, AtSign, Bug, ChartColumn, Check, ChevronLeft, ChevronRight, CircleDot, Clock, Copy, Download, Ellipsis, FlaskConical, FolderGit2, GitMerge, Hammer, Info, ListChecks, Lock, MessageSquare, NotebookPen, Pencil, Play, Plus, RefreshCw, Rocket, RotateCw, ScrollText, Search, SearchCheck, Square, Trash2, UserCheck, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, AtSign, Bug, ChartColumn, Check, ChevronLeft, ChevronRight, CircleDot, Clock, Copy, Download, Ellipsis, FlaskConical, FolderGit2, GitMerge, Hammer, Info, ListChecks, Lock, MessageSquare, NotebookPen, Pencil, Play, Plus, RefreshCw, Rocket, RotateCw, ScrollText, Search, SearchCheck, Square, Trash2, UserCheck, Users, X } from "lucide-react";
 import { Badge, Btn, Card, ContentSkeleton, EmptyState, ErrorNotice, Input } from "@kirocrew/app-sdk/ui";
 import { Fragment as Fragment$1, jsx, jsxs } from "react/jsx-runtime";
 // src/api.ts
@@ -391,7 +391,7 @@ var SQUAD_LABEL = "Delivery Squad";
 var STEPS = [
 	"Code repository",
 	"Issue tracker",
-	"Members",
+	"Workers",
 	"Steering & guardrails",
 	"Save"
 ];
@@ -400,6 +400,8 @@ var STEERING_HINT = {
 	developer: "e.g. This is a Next.js app using pnpm. Put API handlers in app/api. Run pnpm test before opening a PR.",
 	reviewer: "e.g. Focus on security and accessibility. Our style guide is docs/STYLE.md."
 };
+var SHARED_STEERING_HINT = "e.g. A Next.js monorepo for a café ordering app. Product docs are in docs/. Write in plain English for non-technical staff.";
+var SHARED_GUARDRAIL_HINT = "e.g. Never touch the infra/ folder\nKeep each change small and focused";
 var GUARDRAIL_HINT = {
 	analyst: "e.g. Every story needs at least one acceptance criterion\nFlag anything touching payments as a gap",
 	developer: "e.g. Do not add new dependencies without saying why\nNever edit the database migrations folder",
@@ -451,6 +453,10 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 	const [interval, setIntervalSecs] = useState(String(editing?.interval_secs ?? defaults.interval_secs));
 	const [workspace, setWorkspace] = useState(editing?.workspace ?? "");
 	const [requireLabel, setRequireLabel] = useState(editing?.require_label ?? false);
+	const [shared, setShared] = useState({
+		steering: editing?.steering ?? "",
+		guardrails: (editing?.guardrails ?? []).join("\n")
+	});
 	const [bypass, setBypass] = useState({
 		auto_build: editing?.auto_build ?? false,
 		auto_merge: editing?.auto_merge ?? false
@@ -520,6 +526,8 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 				interval_secs: Number.parseInt(interval, 10),
 				workspace: workspace.trim(),
 				require_label: requireLabel,
+				steering: shared.steering.trim(),
+				guardrails: shared.guardrails.split("\n").map((g) => g.trim()).filter(Boolean),
 				auto_build: bypass.auto_build,
 				auto_merge: bypass.auto_merge,
 				analyst: fromDraft("analyst", engineers.analyst),
@@ -666,10 +674,10 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 						})
 					] }),
 					step === 2 && /* @__PURE__ */ jsxs("section", { children: [
-						/* @__PURE__ */ jsx("h3", { children: "Members" }),
+						/* @__PURE__ */ jsx("h3", { children: "Workers" }),
 						/* @__PURE__ */ jsx("p", {
 							className: "dsq-hint",
-							children: "Each issue moves through the squad from top to bottom. Each member passes work on by setting the next label on the issue, as shown between the steps. All of them share one schedule and each works in its own conversation."
+							children: "Each issue moves through the squad from top to bottom. Each worker passes work on by setting the next label on the issue, as shown between the steps. All of them share one schedule and each works in its own conversation."
 						}),
 						/* @__PURE__ */ jsxs("label", {
 							className: "dsq-check dsq-label-filter",
@@ -677,7 +685,7 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 								type: "checkbox",
 								checked: requireLabel,
 								onChange: (e) => setRequireLabel(e.target.checked)
-							}), /* @__PURE__ */ jsxs("span", { children: [/* @__PURE__ */ jsxs("span", { children: ["Squad members only act on issues or PRs with the label ", /* @__PURE__ */ jsx("code", { children: SQUAD_LABEL })] }), /* @__PURE__ */ jsx("span", {
+							}), /* @__PURE__ */ jsxs("span", { children: [/* @__PURE__ */ jsxs("span", { children: ["Squad workers only act on issues or PRs with the label ", /* @__PURE__ */ jsx("code", { children: SQUAD_LABEL })] }), /* @__PURE__ */ jsx("span", {
 								className: "dsq-hint",
 								children: "Lets you choose which issues to automate with Delivery Squad."
 							})] })]
@@ -738,7 +746,7 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 								/* @__PURE__ */ jsxs("p", {
 									className: "dsq-hint",
 									children: [
-										"Every member of this squad shares this folder: each code repository is cloned once, as owner__repo, and every member works in its own worktree.",
+										"Every worker in this squad shares this folder: each code repository is cloned once, as owner__repo, and every worker works in its own worktree.",
 										editing ? "" : ` Leave it blank to use ${defaults.workspace_root}/<squad id>.`,
 										editing && workspace.trim() && workspace.trim() !== editing.workspace && " Changing it starts fresh clones in the new folder; work in progress stays in the old one."
 									]
@@ -747,42 +755,35 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 						})
 					] }),
 					step === 3 && /* @__PURE__ */ jsxs("section", { children: [
-						/* @__PURE__ */ jsx("h3", { children: "What should each squad member know?" }),
+						/* @__PURE__ */ jsx("h3", { children: "What should your workers know?" }),
 						/* @__PURE__ */ jsx("p", {
 							className: "dsq-hint",
-							children: "Steering is what each member should know about your project outside of what it can learn from the code. Guardrails are rules they must follow."
+							children: "Steering is background on your project that the code doesn't tell them. Guardrails are rules they must follow. Both are optional. Add them for every worker, and open a worker to add anything only it needs."
 						}),
-						/* @__PURE__ */ jsx("div", {
-							className: "dsq-stack",
-							children: ACTIVE.map((p, i) => /* @__PURE__ */ jsxs("div", {
-								className: "dsq-eng",
-								children: [/* @__PURE__ */ jsxs("div", {
-									className: "dsq-eng-title",
-									children: [
-										/* @__PURE__ */ jsx("span", {
-											className: "dsq-flow-n",
-											children: i + 1
-										}),
-										p.icon,
-										" ",
-										p.title
-									]
-								}), /* @__PURE__ */ jsxs("div", {
-									className: "dsq-form",
-									children: [/* @__PURE__ */ jsxs("label", { children: ["Steering", /* @__PURE__ */ jsx("textarea", {
-										rows: 5,
-										maxLength: 4e3,
-										value: engineers[p.role].steering,
-										placeholder: STEERING_HINT[p.role],
-										onChange: (e) => setEng(p.role, { steering: e.target.value })
-									})] }), /* @__PURE__ */ jsxs("label", { children: ["Guardrails (one per line)", /* @__PURE__ */ jsx("textarea", {
-										rows: 5,
-										value: engineers[p.role].guardrails,
-										placeholder: GUARDRAIL_HINT[p.role],
-										onChange: (e) => setEng(p.role, { guardrails: e.target.value })
-									})] })]
-								})]
-							}, p.role))
+						/* @__PURE__ */ jsxs("div", {
+							className: "dsq-steer-list",
+							children: [/* @__PURE__ */ jsx(SteeringSection, {
+								icon: /* @__PURE__ */ jsx(Users, { size: 15 }),
+								title: "All workers",
+								hint: "Added to every worker's instructions",
+								steering: shared.steering,
+								guardrails: shared.guardrails,
+								steeringHint: SHARED_STEERING_HINT,
+								guardrailHint: SHARED_GUARDRAIL_HINT,
+								onChange: (patch) => setShared((cur) => ({
+									...cur,
+									...patch
+								}))
+							}), ACTIVE.map((p) => /* @__PURE__ */ jsx(SteeringSection, {
+								icon: p.icon,
+								title: p.title,
+								hint: `Only for the ${p.title.toLowerCase()}, after the steering for all workers`,
+								steering: engineers[p.role].steering,
+								guardrails: engineers[p.role].guardrails,
+								steeringHint: STEERING_HINT[p.role],
+								guardrailHint: GUARDRAIL_HINT[p.role],
+								onChange: (patch) => setEng(p.role, patch)
+							}, p.role))]
 						})
 					] }),
 					step === 4 && /* @__PURE__ */ jsxs("section", { children: [
@@ -821,10 +822,12 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 								/* @__PURE__ */ jsx("dd", { children: bypass.auto_build ? "Bypassed: the developer builds without waiting" : "A person replies /approve to each plan" }),
 								/* @__PURE__ */ jsx("dt", { children: "Merge" }),
 								/* @__PURE__ */ jsx("dd", { children: bypass.auto_merge ? "Bypassed: the reviewer merges what it approves" : "A person merges each approved PR" }),
+								/* @__PURE__ */ jsx("dt", { children: "All workers" }),
+								/* @__PURE__ */ jsx("dd", { children: steeringSummary(shared.steering, shared.guardrails) }),
 								ROLES.map((role) => {
 									const d = engineers[role];
 									const model = d.model ? models.find((m) => m.id === d.model)?.name ?? d.model : "Default model";
-									return /* @__PURE__ */ jsxs(Fragment, { children: [/* @__PURE__ */ jsx("dt", { children: META[role].title }), /* @__PURE__ */ jsxs("dd", { children: [model, (d.steering.trim() || d.guardrails.trim()) && " · has steering"] })] }, role);
+									return /* @__PURE__ */ jsxs(Fragment, { children: [/* @__PURE__ */ jsx("dt", { children: META[role].title }), /* @__PURE__ */ jsxs("dd", { children: [model, (d.steering.trim() || d.guardrails.trim()) && ` · ${steeringSummary(d.steering, d.guardrails).toLowerCase()}`] })] }, role);
 								})
 							]
 						}),
@@ -858,7 +861,7 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 						disabled: blocking.length > 0,
 						onClick: () => go(step + 1),
 						children: [
-							step === 3 && ROLES.every((r) => !engineers[r].steering.trim() && !engineers[r].guardrails.trim()) ? "Skip" : "Next",
+							step === 3 && !shared.steering.trim() && !shared.guardrails.trim() && ROLES.every((r) => !engineers[r].steering.trim() && !engineers[r].guardrails.trim()) ? "Skip" : "Next",
 							" ",
 							/* @__PURE__ */ jsx(ChevronRight, { size: 14 })
 						]
@@ -1106,6 +1109,54 @@ function PersonaForm({ step, meta, draft, models, onChange }) {
 				})]
 			})
 		]
+	});
+}
+function steeringSummary(steering, guardrails) {
+	const rules = guardrails.split("\n").filter((g) => g.trim()).length;
+	const parts = [steering.trim() ? "Steering" : "", rules ? `${rules} ${rules === 1 ? "guardrail" : "guardrails"}` : ""].filter(Boolean);
+	return parts.length ? parts.join(" · ") : "Nothing added";
+}
+function SteeringSection({ icon, title, hint, steering, guardrails, steeringHint, guardrailHint, onChange }) {
+	const summary = steeringSummary(steering, guardrails);
+	return /* @__PURE__ */ jsxs("details", {
+		className: "dsq-steer",
+		children: [/* @__PURE__ */ jsxs("summary", { children: [
+			/* @__PURE__ */ jsx(ChevronRight, {
+				size: 14,
+				className: "dsq-steer-caret",
+				"aria-hidden": true
+			}),
+			/* @__PURE__ */ jsx("span", {
+				className: "dsq-steer-icon",
+				"aria-hidden": true,
+				children: icon
+			}),
+			/* @__PURE__ */ jsxs("span", {
+				className: "dsq-steer-title",
+				children: [/* @__PURE__ */ jsx("strong", { children: title }), /* @__PURE__ */ jsx("span", {
+					className: "dsq-hint",
+					children: hint
+				})]
+			}),
+			/* @__PURE__ */ jsx("span", {
+				className: `dsq-steer-state${summary !== "Nothing added" ? " is-set" : ""}`,
+				children: summary
+			})
+		] }), /* @__PURE__ */ jsxs("div", {
+			className: "dsq-form dsq-steer-body",
+			children: [/* @__PURE__ */ jsxs("label", { children: ["Steering", /* @__PURE__ */ jsx("textarea", {
+				rows: 5,
+				maxLength: 4e3,
+				value: steering,
+				placeholder: steeringHint,
+				onChange: (e) => onChange({ steering: e.target.value })
+			})] }), /* @__PURE__ */ jsxs("label", { children: ["Guardrails (one per line)", /* @__PURE__ */ jsx("textarea", {
+				rows: 5,
+				value: guardrails,
+				placeholder: guardrailHint,
+				onChange: (e) => onChange({ guardrails: e.target.value })
+			})] })]
+		})]
 	});
 }
 // src/AboutPage.tsx
@@ -2332,8 +2383,22 @@ var css = `
 .dsq-update-ready{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:8px;background:color-mix(in srgb,var(--accent,#6e56cf) 9%,var(--bg-accent,#f6f8fa));color:var(--text,#1f2328)}
 .dsq-update-log summary{cursor:pointer;font-size:12px;color:var(--muted,#656d76)}
 .dsq-update-log pre{margin:6px 0 0;max-height:260px;overflow:auto;padding:8px 10px;border-radius:6px;background:var(--bg,#fff);color:var(--text,#1f2328);border:1px solid var(--border,#d0d7de);font-size:11px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;font-family:${mono}}
+.dsq-steer-list{display:flex;flex-direction:column;border:1px solid var(--border,#d0d7de);border-radius:10px;overflow:hidden;background:var(--card,transparent)}
+.dsq-steer+.dsq-steer{border-top:1px solid var(--border,#d0d7de)}
+.dsq-steer>summary{display:flex;align-items:center;gap:10px;padding:10px 12px;cursor:pointer;list-style:none;color:var(--text,#1f2328)}
+.dsq-steer>summary::-webkit-details-marker{display:none}
+.dsq-steer>summary:hover{background:var(--bg-accent,#f6f8fa)}
+.dsq-steer-caret{flex:none;color:var(--muted,#656d76);transition:transform .12s}
+.dsq-steer[open] .dsq-steer-caret{transform:rotate(90deg)}
+.dsq-steer-icon{flex:none;display:inline-flex;color:var(--muted,#656d76)}
+.dsq-steer-title{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;font-size:13px}
+.dsq-steer-state{flex:none;font-size:12px;color:var(--muted,#656d76)}
+.dsq-steer-state.is-set{color:var(--accent,#6e56cf);font-weight:600}
+.dsq-steer-body{padding:0 12px 12px 36px}
+.dsq-steer-body label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted,#656d76)}
+.dsq-steer-body textarea{font:inherit;font-size:13px;padding:8px;border-radius:8px;border:1px solid var(--border,#d0d7de);background:var(--bg-accent,#f6f8fa);color:var(--text,#1f2328);resize:vertical}
 @media (max-width:720px){.dsq-more-body{grid-template-columns:1fr}.dsq-more-nav{flex-direction:row;position:static;overflow-x:auto}.dsq-more-item{width:auto}.dsq-log-time{width:auto}.dsq-log summary{flex-wrap:wrap}.dsq-ev{grid-template-columns:auto 1fr}.dsq-ev-time,.dsq-ev-ms{display:none}.dsq-dbg-decision,.dsq-dbg summary{grid-template-columns:auto 1fr}.dsq-dbg-body{padding-left:0}}
-@media (max-width:560px){.dsq-form{grid-template-columns:1fr}.dsq-steps li{min-width:100%}}
+@media (max-width:560px){.dsq-steer-body{padding-left:12px}.dsq-form{grid-template-columns:1fr}.dsq-steps li{min-width:100%}}
 `;
 // src/LinesPage.tsx
 var POLL_MS = 15e3;

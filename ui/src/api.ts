@@ -37,6 +37,9 @@ export interface LineFields {
   workspace: string
   /** Only act on issues and PRs labelled "Delivery Squad". */
   require_label: boolean
+  /** Steering and guardrails for every worker; each worker can add its own. */
+  steering: string
+  guardrails: string[]
   auto_build: boolean
   auto_merge: boolean
   analyst: Engineer

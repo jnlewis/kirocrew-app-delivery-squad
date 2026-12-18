@@ -1482,3 +1482,32 @@ def test_update_routes_are_registered_and_avoid_the_gateways_own_update():
 
     paths = {r.path for r in register_routes(SimpleNamespace())}
     assert {"/version_check", "/self_update", "/update_status"} <= paths and "/update" not in paths
+
+
+# ── steering for all workers ─────────────────────────────────────────────────
+
+
+def test_squad_wide_steering_reaches_every_worker_before_its_own():
+    fields = validate_line(line(steering="Monorepo with pnpm.", guardrails="- Never touch infra/\nKeep PRs small",
+                                developer={"steering": "Run pnpm test.", "guardrails": "Keep PRs small\nNo new deps"}))
+    assert fields["steering"] == "Monorepo with pnpm." and fields["guardrails"] == ["Never touch infra/", "Keep PRs small"]
+    msg = json.loads(script_message({"id": "al-00000020", **fields}))
+    assert all(p["shared_steering"] == "Monorepo with pnpm." for p in msg.values())
+    an, dev = _load("gh_analyst"), _load("gh_developer")
+    d = dev.Cfg(json.dumps(msg["developer"]))
+    assert d.steering == "For the whole squad:\nMonorepo with pnpm.\n\nFor the developer:\nRun pnpm test."
+    assert d.guardrails == ["Never touch infra/", "Keep PRs small", "No new deps"]
+    a = an.Cfg(json.dumps(msg["analyst"]))
+    assert a.steering == "Monorepo with pnpm." and a.guardrails == ["Never touch infra/", "Keep PRs small"]
+    plan = dev.plan_prompt(d, 7, "Add login")
+    assert "Monorepo with pnpm." in plan and "Run pnpm test." in plan and "- Never touch infra/" in plan
+
+
+def test_squads_saved_before_squad_wide_steering_load_with_none():
+    stored = {"id": "al-00000021", **validate_line(line()), "running": False, "created_at": "x", "updated_at": "x"}
+    stored.pop("steering"), stored.pop("guardrails")
+    doc = load_document({"version": 2, "lines": {"al-00000021": stored}})
+    loaded = doc["lines"]["al-00000021"]
+    assert loaded["steering"] == "" and loaded["guardrails"] == []
+    with pytest.raises(ValidationError):
+        validate_line(line(steering="x" * 5000))

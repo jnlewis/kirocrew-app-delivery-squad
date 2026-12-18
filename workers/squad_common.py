@@ -134,8 +134,14 @@ class Cfg:
         self.clones = {r: f"{ws}/{folder(r)}" for r in self.code_repos}
         self.worktrees = {r: f"{ws}/{folder(r)}-worktrees" for r in self.code_repos}
         self.folder = str(c.get("folder") or self.name)[:80]
-        self.steering = str(c.get("steering") or "").strip()[:4000]
-        self.guardrails = [str(g).strip()[:500] for g in (c.get("guardrails") or []) if str(g).strip()][:30]
+        # The squad's steering and guardrails for every worker come first, then this worker's own.
+        shared = str(c.get("shared_steering") or "").strip()[:4000]
+        own = str(c.get("steering") or "").strip()[:4000]
+        self.steering = (f"For the whole squad:\n{shared}\n\nFor the {self.role.lower()}:\n{own}"
+                         if shared and own else shared or own)
+        rules = [str(g).strip()[:500] for g in [*(c.get("shared_guardrails") or []), *(c.get("guardrails") or [])]
+                 if str(g).strip()]
+        self.guardrails = list(dict.fromkeys(rules))[:60]
         name = str(c.get("name") or self.default_name).strip()[:40]
         # Delivery Squad names each builder by its role; an older message may carry a custom name.
         self.persona = self.role if name.casefold() == self.role.casefold() else f"Agent {name} ({self.role})"

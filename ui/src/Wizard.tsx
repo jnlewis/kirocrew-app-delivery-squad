@@ -1,17 +1,19 @@
-import { Fragment, useMemo, useState } from 'react'
-import { ArrowDown, AtSign, Check, ChevronLeft, ChevronRight, ListChecks, RefreshCw, X } from 'lucide-react'
+import { Fragment, useMemo, useState, type ReactNode } from 'react'
+import { ArrowDown, AtSign, Check, ChevronLeft, ChevronRight, ListChecks, RefreshCw, Users, X } from 'lucide-react'
 import { Badge, Btn, ErrorNotice, Input } from '@kirocrew/app-sdk/ui'
 import RepoPicker from './RepoPicker'
 import { ACTIVE, META, WIZARD_FLOW, type Connector, type GateKey, type GateMeta, type PersonaMeta } from './personas'
 import { ROLES, type Engineer, type GitHubStatus, type Line, type LineFields, type ModelOption, type RepoOption, type Role } from './api'
 
 const SQUAD_LABEL = 'Delivery Squad'
-const STEPS = ['Code repository', 'Issue tracker', 'Members', 'Steering & guardrails', 'Save'] as const
+const STEPS = ['Code repository', 'Issue tracker', 'Workers', 'Steering & guardrails', 'Save'] as const
 const STEERING_HINT: Record<Role, string> = {
   analyst: 'e.g. Our users are café staff on tablets. Write stories from the customer and barista point of view.',
   developer: 'e.g. This is a Next.js app using pnpm. Put API handlers in app/api. Run pnpm test before opening a PR.',
   reviewer: 'e.g. Focus on security and accessibility. Our style guide is docs/STYLE.md.',
 }
+const SHARED_STEERING_HINT = 'e.g. A Next.js monorepo for a café ordering app. Product docs are in docs/. Write in plain English for non-technical staff.'
+const SHARED_GUARDRAIL_HINT = 'e.g. Never touch the infra/ folder\nKeep each change small and focused'
 const GUARDRAIL_HINT: Record<Role, string> = {
   analyst: 'e.g. Every story needs at least one acceptance criterion\nFlag anything touching payments as a gap',
   developer: 'e.g. Do not add new dependencies without saying why\nNever edit the database migrations folder',
@@ -96,6 +98,10 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
   const [interval, setIntervalSecs] = useState(String(editing?.interval_secs ?? defaults.interval_secs))
   const [workspace, setWorkspace] = useState(editing?.workspace ?? '')
   const [requireLabel, setRequireLabel] = useState(editing?.require_label ?? false)
+  const [shared, setShared] = useState({
+    steering: editing?.steering ?? '',
+    guardrails: (editing?.guardrails ?? []).join('\n'),
+  })
   const [bypass, setBypass] = useState<Record<GateKey, boolean>>({
     auto_build: editing?.auto_build ?? false,
     auto_merge: editing?.auto_merge ?? false,
@@ -167,6 +173,8 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
         interval_secs: Number.parseInt(interval, 10),
         workspace: workspace.trim(),
         require_label: requireLabel,
+        steering: shared.steering.trim(),
+        guardrails: shared.guardrails.split('\n').map((g) => g.trim()).filter(Boolean),
         auto_build: bypass.auto_build,
         auto_merge: bypass.auto_merge,
         analyst: fromDraft('analyst', engineers.analyst),
@@ -279,15 +287,15 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
 
         {step === 2 && (
           <section>
-            <h3>Members</h3>
+            <h3>Workers</h3>
             <p className="dsq-hint">
-              Each issue moves through the squad from top to bottom. Each member passes work on by setting the next label on the issue, as shown between the steps.
+              Each issue moves through the squad from top to bottom. Each worker passes work on by setting the next label on the issue, as shown between the steps.
               All of them share one schedule and each works in its own conversation.
             </p>
             <label className="dsq-check dsq-label-filter">
               <input type="checkbox" checked={requireLabel} onChange={(e) => setRequireLabel(e.target.checked)} />
               <span>
-                <span>Squad members only act on issues or PRs with the label <code>{SQUAD_LABEL}</code></span>
+                <span>Squad workers only act on issues or PRs with the label <code>{SQUAD_LABEL}</code></span>
                 <span className="dsq-hint">Lets you choose which issues to automate with Delivery Squad.</span>
               </span>
             </label>
@@ -317,7 +325,7 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
                 <Input value={workspace} spellCheck={false} placeholder={`e.g. ${defaults.workspace_root}/my-squad`} onChange={(e) => setWorkspace(e.target.value)} />
               </label>
               <p className="dsq-hint">
-                Every member of this squad shares this folder: each code repository is cloned once, as owner__repo, and every member works in its own worktree.
+                Every worker in this squad shares this folder: each code repository is cloned once, as owner__repo, and every worker works in its own worktree.
                 {editing ? '' : ` Leave it blank to use ${defaults.workspace_root}/<squad id>.`}
                 {editing && workspace.trim() && workspace.trim() !== editing.workspace && ' Changing it starts fresh clones in the new folder; work in progress stays in the old one.'}
               </p>
@@ -327,23 +335,34 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
 
         {step === 3 && (
           <section>
-            <h3>What should each squad member know?</h3>
-            <p className="dsq-hint">Steering is what each member should know about your project outside of what it can learn from the code. Guardrails are rules they must follow.</p>
-            <div className="dsq-stack">
-              {ACTIVE.map((p, i) => (
-                <div className="dsq-eng" key={p.role}>
-                  <div className="dsq-eng-title"><span className="dsq-flow-n">{i + 1}</span>{p.icon} {p.title}</div>
-                  <div className="dsq-form">
-                    <label>Steering
-                      <textarea rows={5} maxLength={4000} value={engineers[p.role].steering} placeholder={STEERING_HINT[p.role]}
-                        onChange={(e) => setEng(p.role, { steering: e.target.value })} />
-                    </label>
-                    <label>Guardrails (one per line)
-                      <textarea rows={5} value={engineers[p.role].guardrails} placeholder={GUARDRAIL_HINT[p.role]}
-                        onChange={(e) => setEng(p.role, { guardrails: e.target.value })} />
-                    </label>
-                  </div>
-                </div>
+            <h3>What should your workers know?</h3>
+            <p className="dsq-hint">
+              Steering is background on your project that the code doesn't tell them. Guardrails are rules they must follow.
+              Both are optional. Add them for every worker, and open a worker to add anything only it needs.
+            </p>
+            <div className="dsq-steer-list">
+              <SteeringSection
+                icon={<Users size={15} />}
+                title="All workers"
+                hint="Added to every worker's instructions"
+                steering={shared.steering}
+                guardrails={shared.guardrails}
+                steeringHint={SHARED_STEERING_HINT}
+                guardrailHint={SHARED_GUARDRAIL_HINT}
+                onChange={(patch) => setShared((cur) => ({ ...cur, ...patch }))}
+              />
+              {ACTIVE.map((p) => (
+                <SteeringSection
+                  key={p.role}
+                  icon={p.icon}
+                  title={p.title}
+                  hint={`Only for the ${p.title.toLowerCase()}, after the steering for all workers`}
+                  steering={engineers[p.role].steering}
+                  guardrails={engineers[p.role].guardrails}
+                  steeringHint={STEERING_HINT[p.role]}
+                  guardrailHint={GUARDRAIL_HINT[p.role]}
+                  onChange={(patch) => setEng(p.role, patch)}
+                />
               ))}
             </div>
           </section>
@@ -362,13 +381,14 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
               <dt>Workspace</dt><dd><code>{workspace.trim() || `${defaults.workspace_root}/<squad id>`}</code></dd>
               <dt>Approval</dt><dd>{bypass.auto_build ? 'Bypassed: the developer builds without waiting' : 'A person replies /approve to each plan'}</dd>
               <dt>Merge</dt><dd>{bypass.auto_merge ? 'Bypassed: the reviewer merges what it approves' : 'A person merges each approved PR'}</dd>
+              <dt>All workers</dt><dd>{steeringSummary(shared.steering, shared.guardrails)}</dd>
               {ROLES.map((role) => {
                 const d = engineers[role]
                 const model = d.model ? (models.find((m) => m.id === d.model)?.name ?? d.model) : 'Default model'
                 return (
                   <Fragment key={role}>
                     <dt>{META[role].title}</dt>
-                    <dd>{model}{(d.steering.trim() || d.guardrails.trim()) && ' · has steering'}</dd>
+                    <dd>{model}{(d.steering.trim() || d.guardrails.trim()) && ` · ${steeringSummary(d.steering, d.guardrails).toLowerCase()}`}</dd>
                   </Fragment>
                 )
               })}
@@ -385,7 +405,7 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
         {blocking.length > 0 && <span className="dsq-hint dsq-warn">{blocking[0]}</span>}
         {step < STEPS.length - 1 ? (
           <Btn type="button" primary disabled={blocking.length > 0} onClick={() => go(step + 1)}>
-            {step === 3 && ROLES.every((r) => !engineers[r].steering.trim() && !engineers[r].guardrails.trim()) ? 'Skip' : 'Next'} <ChevronRight size={14} />
+            {step === 3 && !shared.steering.trim() && !shared.guardrails.trim() && ROLES.every((r) => !engineers[r].steering.trim() && !engineers[r].guardrails.trim()) ? 'Skip' : 'Next'} <ChevronRight size={14} />
           </Btn>
         ) : (
           <Btn type="button" primary busy={saving} disabled={blocking.length > 0} onClick={() => void save()}>
@@ -517,5 +537,48 @@ function PersonaForm({ step, meta, draft, models, onChange }: {
         </div>
       </details>
     </div>
+  )
+}
+
+function steeringSummary(steering: string, guardrails: string): string {
+  const rules = guardrails.split('\n').filter((g) => g.trim()).length
+  const parts = [steering.trim() ? 'Steering' : '', rules ? `${rules} ${rules === 1 ? 'guardrail' : 'guardrails'}` : ''].filter(Boolean)
+  return parts.length ? parts.join(' · ') : 'Nothing added'
+}
+
+function SteeringSection({ icon, title, hint, steering, guardrails, steeringHint, guardrailHint, onChange }: {
+  icon: ReactNode
+  title: string
+  hint: string
+  steering: string
+  guardrails: string
+  steeringHint: string
+  guardrailHint: string
+  onChange: (patch: { steering?: string; guardrails?: string }) => void
+}) {
+  const summary = steeringSummary(steering, guardrails)
+  const filled = summary !== 'Nothing added'
+  return (
+    <details className="dsq-steer">
+      <summary>
+        <ChevronRight size={14} className="dsq-steer-caret" aria-hidden />
+        <span className="dsq-steer-icon" aria-hidden>{icon}</span>
+        <span className="dsq-steer-title">
+          <strong>{title}</strong>
+          <span className="dsq-hint">{hint}</span>
+        </span>
+        <span className={`dsq-steer-state${filled ? ' is-set' : ''}`}>{summary}</span>
+      </summary>
+      <div className="dsq-form dsq-steer-body">
+        <label>Steering
+          <textarea rows={5} maxLength={4000} value={steering} placeholder={steeringHint}
+            onChange={(e) => onChange({ steering: e.target.value })} />
+        </label>
+        <label>Guardrails (one per line)
+          <textarea rows={5} value={guardrails} placeholder={guardrailHint}
+            onChange={(e) => onChange({ guardrails: e.target.value })} />
+        </label>
+      </div>
+    </details>
   )
 }
