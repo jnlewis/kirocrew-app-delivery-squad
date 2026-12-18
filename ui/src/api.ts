@@ -63,6 +63,8 @@ export interface State {
   defaults: Record<Role, Engineer> & { interval_secs: number; workspace_root: string }
   server_time: string
   debug?: DebugState
+  /** Set when the last background check found a newer version. */
+  update?: { latest: string; installed: string } | null
   created?: string
 }
 
@@ -254,6 +256,14 @@ export interface VersionCheck {
   error: string | null
 }
 
+export interface VersionInfo {
+  /** The last saved check; null before the first one. */
+  check: VersionCheck | null
+  /** Whether a bell note announces each new version. */
+  notify: boolean
+  every_hours: number
+}
+
 export interface UpdateStatus {
   state: 'idle' | 'running' | 'updated' | 'failed'
   installed: string
@@ -302,7 +312,8 @@ export const squadApi = {
   errors: (id: string) => post<ErrorLog>('errors', { id }),
   logs: (query: LogsQuery) => post<LogsResponse>('logs', query),
   about: () => post<About>('about'),
-  versionCheck: () => post<VersionCheck>('version_check'),
+  versionCheck: (refresh = false) => post<VersionInfo>('version_check', { refresh }),
+  updateNotify: (on: boolean) => post<VersionInfo>('update_notify', { on }),
   selfUpdate: () => post<UpdateStatus>('self_update'),
   updateStatus: () => post<UpdateStatus>('update_status'),
   debug: (on: boolean) => post<DebugState>('debug', { on }),

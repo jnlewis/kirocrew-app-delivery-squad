@@ -17,6 +17,7 @@ _RESTORE_DELAY_SECS = 15.0
 # interval), and an app reload replaces the schedules, so copy new runs into the
 # event log regularly rather than only when the Logs page is open.
 _INGEST_EVERY_SECS = 300.0
+_FIRST_PASS_SECS = 60.0
 _tasks: set[Any] = set()
 
 
@@ -109,12 +110,16 @@ def _schedule_ingest(ctx: Any) -> None:
         return
 
     async def ingest() -> None:
+        first = True
         while True:
-            await asyncio.sleep(_INGEST_EVERY_SECS)
+            # The first pass comes a minute after start, so a new version is noticed soon.
+            await asyncio.sleep(_FIRST_PASS_SECS if first else _INGEST_EVERY_SECS)
+            first = False
             try:
                 service = LineService(ctx)
                 await service.ingest_events()
                 await service.prune_debug()
+                await service.background_update_check()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -142,6 +147,7 @@ def register_routes(ctx: Any) -> list[Route]:
         Route("POST", "/version_check", _route("version_check")),
         Route("POST", "/self_update", _route("self_update")),
         Route("POST", "/update_status", _route("update_status")),
+        Route("POST", "/update_notify", _route("update_notify")),
         Route("POST", "/debug", _route("debug")),
         Route("POST", "/debug_log", _route("debug_log")),
         Route("POST", "/delete", _route("delete")),

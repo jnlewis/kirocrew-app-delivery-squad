@@ -50,8 +50,9 @@ and merging the pull request. Either one can be handed to the squad instead.
   the GitHub calls each member made, what came back and how each part ended. Turn on
   **Debug mode** there to also record each `gh` command with its full response and why
   each member acted on, waited on or skipped every issue and pull request.
-- **Stay current.** **More > About** shows the installed version, checks for a newer one
-  and updates in place.
+- **Stay current.** Delivery Squad checks for a newer version every 6 hours, shows an
+  **Update available** badge and sends one note to the Kiro Crew bell per new version
+  (turn that off in **More > About**). About also checks on demand and updates in place.
 
 The squad works in its own dashboard conversations and reports progress on GitHub,
 with short comments signed **[Delivery Squad bot]**. It never merges unless you turn

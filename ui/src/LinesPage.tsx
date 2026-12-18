@@ -3,7 +3,7 @@ import { Check, ChevronRight, CircleDot, Clock, Copy, Ellipsis, FastForward, Fol
 import { Badge, Btn, Card, ContentSkeleton, EmptyState, ErrorNotice, Input } from '@kirocrew/app-sdk/ui'
 import SquadIcon from './SquadIcon'
 import Wizard from './Wizard'
-import MorePage from './MorePage'
+import MorePage, { type MoreSection } from './MorePage'
 import { FLOW } from './personas'
 import { css } from './styles'
 import {
@@ -46,7 +46,7 @@ function formatTime(iso: string | null): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-type View = { kind: 'list' } | { kind: 'create' } | { kind: 'edit'; id: string } | { kind: 'more' }
+type View = { kind: 'list' } | { kind: 'create' } | { kind: 'edit'; id: string } | { kind: 'more'; section?: MoreSection }
 
 export default function LinesPage() {
   const [state, setState] = useState<State | null>(null)
@@ -161,7 +161,7 @@ export default function LinesPage() {
     return (
       <div className="dsq-page">
         <style>{css}</style>
-        <MorePage onBack={() => { setView({ kind: 'list' }); void refresh() }} />
+        <MorePage initial={view.section} updateAvailable={!!state.update} onBack={() => { setView({ kind: 'list' }); void refresh() }} />
       </div>
     )
   }
@@ -201,6 +201,12 @@ export default function LinesPage() {
           <h1>Delivery Squad</h1>
         </div>
         <div className="dsq-actions">
+          {state.update && (
+            <button type="button" className="dsq-update-flag" onClick={() => setView({ kind: 'more', section: 'about' })}
+              title={`Delivery Squad ${state.update.latest} is available (you have ${state.update.installed}). Open About to update.`}>
+              Update available
+            </button>
+          )}
           {state.debug?.on && (
             <button type="button" className="dsq-log-debug dsq-debug-flag" onClick={() => setView({ kind: 'more' })}
               title={`Debug mode is on${state.debug.until ? ` until ${formatTime(state.debug.until)}` : ''}. Turn it off in More > Logs.`}>

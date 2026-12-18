@@ -1552,3 +1552,100 @@ def test_run_now_route_is_registered():
     from backend.hooks import register_routes
 
     assert "/run_now" in {r.path for r in register_routes(SimpleNamespace())}
+
+
+# ── background update checks and the bell note ───────────────────────────────
+
+
+def test_saved_check_follows_the_installed_version(tmp_path):
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "app.json").write_text(json.dumps({"version": "1.8.0"}))
+    data = tmp_path / "data"
+    assert updates.saved(data, app) is None and updates.check_due(data)
+    data.mkdir()
+    (data / updates.CHECK_CACHE).write_text(json.dumps({"latest": "1.9.0", "checked_at": time.time(), "error": None}))
+    assert updates.saved(data, app)["update_available"] is True and not updates.check_due(data)
+    (app / "app.json").write_text(json.dumps({"version": "1.9.0"}))  # updated since the check
+    assert updates.saved(data, app)["update_available"] is False
+    assert updates.check_due(data, now=time.time() + updates.CHECK_EVERY_SECS + 1)
+
+
+def test_background_check_runs_only_when_due_and_feeds_the_badge(ctx, tmp_path, monkeypatch):
+    ctx.data_dir = str(tmp_path)
+    calls = []
+
+    def fake_check(*_a, **_k):
+        calls.append(1)
+        return {"installed": "0.0.1", "latest": "99.0.0", "update_available": True, "checked_at": time.time(), "error": None}
+
+    monkeypatch.setattr(updates, "check", fake_check)
+    r = LineService(ctx)
+    assert run(r.state())["update"] is None
+    assert run(r.background_update_check()) is True and run(r.background_update_check()) is False
+    assert len(calls) == 1
+    assert run(r.state())["update"]["latest"] == "99.0.0"
+    out = run(r.version_check({}))
+    assert out["check"]["latest"] == "99.0.0" and out["notify"] is True and out["every_hours"] == 6
+    run(r.version_check({"refresh": True}))
+    assert len(calls) == 2
+
+
+def _notify(monkeypatch, tmp_path, installed, latest):
+    from kiro_crew.cron_script import Report, Skip
+    mod = _load("update_notify")
+    app_json = tmp_path / "app.json"
+    app_json.write_text(json.dumps({"version": installed}))
+    monkeypatch.setattr(mod, "APP_JSON", app_json)
+    cache, ledger = tmp_path / "check.json", tmp_path / "ledger.json"
+    if latest:
+        cache.write_text(json.dumps({"latest": latest}))
+    ctx = SimpleNamespace(message=json.dumps({"cache": str(cache), "ledger": str(ledger)}))
+    return mod, ctx, ledger, cache, Report, Skip
+
+
+def test_bell_note_announces_each_new_version_once(monkeypatch, tmp_path):
+    mod, ctx, ledger, cache, Report, Skip = _notify(monkeypatch, tmp_path, "1.8.0", "1.9.0")
+    with pytest.raises(Report) as rep:
+        mod.run(ctx)
+    assert "Delivery Squad 1.9.0 is available (you have 1.8.0)" in rep.value.message and "More > About" in rep.value.message
+    assert json.loads(ledger.read_text()) == {"announced": "1.9.0"}
+    with pytest.raises(Skip):
+        mod.run(ctx)  # same version: quiet
+    cache.write_text(json.dumps({"latest": "1.10.0"}))
+    with pytest.raises(Report):
+        mod.run(ctx)  # a later one announces again
+
+
+def test_bell_note_stays_quiet_when_current_unchecked_or_unrecordable(monkeypatch, tmp_path):
+    mod, ctx, ledger, cache, Report, Skip = _notify(monkeypatch, tmp_path, "1.9.0", "1.9.0")
+    with pytest.raises(Skip):
+        mod.run(ctx)
+    cache.unlink()
+    with pytest.raises(Skip):
+        mod.run(ctx)  # nothing checked yet
+    cache.write_text(json.dumps({"latest": "2.0.0"}))
+    ctx.message = json.dumps({"cache": str(cache), "ledger": str(tmp_path / "missing-dir" / "ledger.json")})
+    with pytest.raises(Skip):
+        mod.run(ctx)  # cannot record it, so no note at all
+
+
+def test_notify_job_follows_the_switch_and_survives_reloads(ctx, tmp_path):
+    ctx.data_dir = str(tmp_path)
+    r = LineService(ctx)
+    run(r.restore())
+    job = next(j for j in ctx.cron.jobs if j.name == updates.NOTIFY_JOB)
+    assert job.kw["script"] == "workers/update_notify.py:run" and job.schedule.every_secs == 3600
+    assert json.loads(job.message)["ledger"] == str(tmp_path / updates.NOTIFY_LEDGER)
+    run(r.restore())
+    assert sum(j.name == updates.NOTIFY_JOB for j in ctx.cron.jobs) == 1
+    assert run(r.update_notify({"on": False}))["notify"] is False
+    assert all(j.name != updates.NOTIFY_JOB for j in ctx.cron.jobs)
+    run(r.restore())
+    assert all(j.name != updates.NOTIFY_JOB for j in ctx.cron.jobs)  # stays off
+    assert run(r.update_notify({"on": True}))["notify"] is True
+    assert any(j.name == updates.NOTIFY_JOB for j in ctx.cron.jobs)
+    with pytest.raises(ValidationError):
+        run(r.update_notify({"on": "yes"}))
+    a = run(r.create({"line": line()}))["created"]
+    assert [l["id"] for l in run(r.state())["lines"]] == [a]  # the notify job is not a squad

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import json
 import os
 import shutil
@@ -40,6 +41,7 @@ from .config import (
     validate_repo,
 )
 
+logger = logging.getLogger("kirocrew.app.delivery-squad")
 _KEY = "lines"
 _LEGACY_KEY = "settings"
 _LOCK = threading.Lock()
@@ -301,6 +303,23 @@ class Schedules:
         if job is not None:
             await self._require("remove_job_async")(job.id)
 
+    async def ensure_update_notify(self, on: bool, message: str) -> None:
+        """The hourly bell-note job (workers/update_notify.py): present when on, gone when off."""
+        job = (await asyncio.to_thread(self.by_name)).get(updates.NOTIFY_JOB)
+        if not on:
+            if job is not None:
+                await self._require("remove_job_async")(job.id)
+            return
+        if job is None:
+            job = await self._require("add_job_if_absent_async")(
+                updates.NOTIFY_JOB, message, every_secs=updates.NOTIFY_EVERY_SECS,
+                script=updates.NOTIFY_SCRIPT, persistent_session=False, silent=False, enabled=True,
+            )
+            if job is None:
+                return  # created concurrently
+        elif getattr(job, "message", message) != message:
+            await self._require("update_job_async")(job.id, message=message, every_secs=updates.NOTIFY_EVERY_SECS)
+
     async def remove_legacy(self) -> None:
         """Remove v0.1/v0.2 per-engineer jobs; each line now has one job."""
         remove = self._require("remove_job_async")
@@ -520,7 +539,14 @@ class LineService:
             },
             "server_time": _iso(datetime.now(timezone.utc).timestamp()),
             "debug": debug_mode.state(self.storage),
+            "update": await asyncio.to_thread(self._update_badge),
         }
+
+    def _update_badge(self) -> dict[str, Any] | None:
+        found = updates.saved(self.data_dir) if self.data_dir else None
+        if not found or not found.get("update_available"):
+            return None
+        return {"latest": found.get("latest"), "installed": found.get("installed")}
 
     async def repos(self, _body: dict[str, Any]) -> dict[str, Any]:
         github = await asyncio.to_thread(gh_status)
@@ -626,9 +652,37 @@ class LineService:
         """The More > About page: name and version from the installed manifest."""
         return await asyncio.to_thread(read_about)
 
-    async def version_check(self, _body: dict[str, Any]) -> dict[str, Any]:
-        """More > About: is a newer version published where this copy came from?"""
-        return await asyncio.to_thread(updates.check)
+    async def version_check(self, body: dict[str, Any]) -> dict[str, Any]:
+        """More > About: is a newer version published where this copy came from?
+
+        ``refresh`` checks now and saves the result; otherwise the last saved check
+        (``null`` when there is none yet) is returned."""
+        if body.get("refresh") is True:
+            found = await asyncio.to_thread(updates.check_and_save, self.data_dir)
+        else:
+            found = await asyncio.to_thread(updates.saved, self.data_dir) if self.data_dir else None
+        return {"check": found, "notify": updates.notify_on(self.storage),
+                "every_hours": updates.CHECK_EVERY_SECS // 3600}
+
+    async def update_notify(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Turn the bell note about new versions on or off."""
+        if not isinstance(body.get("on"), bool):
+            raise ValidationError('"on" must be true or false')
+        await asyncio.to_thread(updates.set_notify, self.storage, body["on"])
+        await self.sync_update_notify()
+        return await self.version_check({})
+
+    async def sync_update_notify(self) -> None:
+        if not self.data_dir:
+            return
+        await self.schedules.ensure_update_notify(updates.notify_on(self.storage), updates.notify_message(self.data_dir))
+
+    async def background_update_check(self) -> bool:
+        """Every few minutes from the hooks: check for a new version once it is due."""
+        if not self.data_dir or not await asyncio.to_thread(updates.check_due, self.data_dir):
+            return False
+        await asyncio.to_thread(updates.check_and_save, self.data_dir)
+        return True
 
     async def self_update(self, _body: dict[str, Any]) -> dict[str, Any]:
         """More > About: update to the newer version (runs `kirocrew app update`)."""
@@ -680,6 +734,10 @@ class LineService:
         recreate the job of each line the owner had started. A stopped or
         auto-paused job is left alone."""
         await self.schedules.remove_legacy()
+        try:
+            await self.sync_update_notify()
+        except Exception:  # the bell note must never keep squads from coming back
+            logger.exception("delivery-squad update-notify job sync failed")
         doc = await asyncio.to_thread(self.store.read)
         jobs = await asyncio.to_thread(self.schedules.by_name)
         restored = []

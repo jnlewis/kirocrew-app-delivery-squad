@@ -2,11 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Download, RefreshCw, RotateCw } from 'lucide-react'
 import { Btn, ContentSkeleton, ErrorNotice } from '@kirocrew/app-sdk/ui'
 import SquadIcon from './SquadIcon'
-import { squadApi, type About, type InstallSource, type UpdateStatus, type VersionCheck } from './api'
+import { squadApi, type About, type InstallSource, type UpdateStatus, type VersionCheck, type VersionInfo } from './api'
 
 const POLL_MS = 2000
 // A finished update stays on the page for this long after it started.
 const RECENT_SECS = 15 * 60
+
+function formatWhen(secs: number): string {
+  return new Date(secs * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
 
 function sourceLine(s: InstallSource): string {
   if (s.kind === 'git') {
@@ -26,6 +30,8 @@ export default function AboutPage() {
   const [update, setUpdate] = useState<UpdateStatus | null>(null)
   const [starting, setStarting] = useState(false)
   const [updateError, setUpdateError] = useState<string | null>(null)
+  const [info, setInfo] = useState<VersionInfo | null>(null)
+  const [savingNotify, setSavingNotify] = useState(false)
   const poll = useRef<number | null>(null)
 
   const loadAbout = useCallback(() => {
@@ -53,6 +59,8 @@ export default function AboutPage() {
 
   useEffect(() => {
     loadAbout()
+    // The last background check, so the page shows a result without checking again.
+    squadApi.versionCheck(false).then((v) => { setInfo(v); if (v.check) setCheck(v.check) }, () => undefined)
     squadApi.updateStatus().then((s) => {
       const recent = s.started_at !== undefined && Date.now() / 1000 - s.started_at < RECENT_SECS
       if (s.state === 'running') {
@@ -68,12 +76,26 @@ export default function AboutPage() {
   async function runCheck() {
     setChecking(true)
     try {
-      setCheck(await squadApi.versionCheck())
+      const v = await squadApi.versionCheck(true)
+      setInfo(v)
+      setCheck(v.check)
       setCheckError(null)
     } catch (e) {
       setCheckError((e as Error).message)
     } finally {
       setChecking(false)
+    }
+  }
+
+  async function toggleNotify(on: boolean) {
+    setSavingNotify(true)
+    try {
+      setInfo(await squadApi.updateNotify(on))
+      setCheckError(null)
+    } catch (e) {
+      setCheckError((e as Error).message)
+    } finally {
+      setSavingNotify(false)
     }
   }
 
@@ -111,6 +133,10 @@ export default function AboutPage() {
           <div>
             <h3>Updates</h3>
             {check && <p className="dsq-hint">{sourceLine(check.source)}</p>}
+            <p className="dsq-hint">
+              {check ? `Last checked ${formatWhen(check.checked_at)}. ` : ''}
+              Checks on its own every {info?.every_hours ?? 6} hours.
+            </p>
           </div>
           <Btn onClick={() => void runCheck()} busy={checking} disabled={running}>
             <RefreshCw size={13} /> Check for new version
@@ -151,6 +177,16 @@ export default function AboutPage() {
         )}
         {update?.state === 'failed' && (
           <p className="dsq-err">The update to {update.to} did not finish. Delivery Squad is still on {update.installed}. The output is below.</p>
+        )}
+        {info && (
+          <label className="dsq-notify-toggle">
+            <input type="checkbox" checked={info.notify} disabled={savingNotify}
+              onChange={(e) => void toggleNotify(e.target.checked)} />
+            <span>
+              <span>Notify me about new versions</span>
+              <span className="dsq-hint">One note in the Kiro Crew bell for each new version. The squads page also shows an Update available badge either way.</span>
+            </span>
+          </label>
         )}
         {update && update.state !== 'idle' && update.log && (
           <details className="dsq-update-log" open={update.state === 'failed'}>

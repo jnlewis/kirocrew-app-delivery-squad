@@ -49,7 +49,8 @@ var squadApi = {
 	errors: (id) => post("errors", { id }),
 	logs: (query) => post("logs", query),
 	about: () => post("about"),
-	versionCheck: () => post("version_check"),
+	versionCheck: (refresh = false) => post("version_check", { refresh }),
+	updateNotify: (on) => post("update_notify", { on }),
 	selfUpdate: () => post("self_update"),
 	updateStatus: () => post("update_status"),
 	debug: (on) => post("debug", { on }),
@@ -1163,6 +1164,12 @@ function SteeringSection({ icon, title, hint, steering, guardrails, steeringHint
 // src/AboutPage.tsx
 var POLL_MS$1 = 2e3;
 var RECENT_SECS = 900;
+function formatWhen$2(secs) {
+	return (/* @__PURE__ */ new Date(secs * 1e3)).toLocaleString(void 0, {
+		dateStyle: "medium",
+		timeStyle: "short"
+	});
+}
 function sourceLine(s) {
 	if (s.kind === "git") {
 		const where = s.remote || s.source;
@@ -1180,6 +1187,8 @@ function AboutPage() {
 	const [update, setUpdate] = useState(null);
 	const [starting, setStarting] = useState(false);
 	const [updateError, setUpdateError] = useState(null);
+	const [info, setInfo] = useState(null);
+	const [savingNotify, setSavingNotify] = useState(false);
 	const poll = useRef(null);
 	const loadAbout = useCallback(() => {
 		squadApi.about().then(setAbout, (e) => setError(e.message));
@@ -1202,6 +1211,10 @@ function AboutPage() {
 	}, [loadAbout]);
 	useEffect(() => {
 		loadAbout();
+		squadApi.versionCheck(false).then((v) => {
+			setInfo(v);
+			if (v.check) setCheck(v.check);
+		}, () => void 0);
 		squadApi.updateStatus().then((s) => {
 			const recent = s.started_at !== void 0 && Date.now() / 1e3 - s.started_at < RECENT_SECS;
 			if (s.state === "running") {
@@ -1214,12 +1227,25 @@ function AboutPage() {
 	async function runCheck() {
 		setChecking(true);
 		try {
-			setCheck(await squadApi.versionCheck());
+			const v = await squadApi.versionCheck(true);
+			setInfo(v);
+			setCheck(v.check);
 			setCheckError(null);
 		} catch (e) {
 			setCheckError(e.message);
 		} finally {
 			setChecking(false);
+		}
+	}
+	async function toggleNotify(on) {
+		setSavingNotify(true);
+		try {
+			setInfo(await squadApi.updateNotify(on));
+			setCheckError(null);
+		} catch (e) {
+			setCheckError(e.message);
+		} finally {
+			setSavingNotify(false);
 		}
 	}
 	async function runUpdate() {
@@ -1266,10 +1292,22 @@ function AboutPage() {
 			children: [
 				/* @__PURE__ */ jsxs("div", {
 					className: "dsq-update-head",
-					children: [/* @__PURE__ */ jsxs("div", { children: [/* @__PURE__ */ jsx("h3", { children: "Updates" }), check && /* @__PURE__ */ jsx("p", {
-						className: "dsq-hint",
-						children: sourceLine(check.source)
-					})] }), /* @__PURE__ */ jsxs(Btn, {
+					children: [/* @__PURE__ */ jsxs("div", { children: [
+						/* @__PURE__ */ jsx("h3", { children: "Updates" }),
+						check && /* @__PURE__ */ jsx("p", {
+							className: "dsq-hint",
+							children: sourceLine(check.source)
+						}),
+						/* @__PURE__ */ jsxs("p", {
+							className: "dsq-hint",
+							children: [
+								check ? `Last checked ${formatWhen$2(check.checked_at)}. ` : "",
+								"Checks on its own every ",
+								info?.every_hours ?? 6,
+								" hours."
+							]
+						})
+					] }), /* @__PURE__ */ jsxs(Btn, {
 						onClick: () => void runCheck(),
 						busy: checking,
 						disabled: running,
@@ -1362,6 +1400,18 @@ function AboutPage() {
 						update.installed,
 						". The output is below."
 					]
+				}),
+				info && /* @__PURE__ */ jsxs("label", {
+					className: "dsq-notify-toggle",
+					children: [/* @__PURE__ */ jsx("input", {
+						type: "checkbox",
+						checked: info.notify,
+						disabled: savingNotify,
+						onChange: (e) => void toggleNotify(e.target.checked)
+					}), /* @__PURE__ */ jsxs("span", { children: [/* @__PURE__ */ jsx("span", { children: "Notify me about new versions" }), /* @__PURE__ */ jsx("span", {
+						className: "dsq-hint",
+						children: "One note in the Kiro Crew bell for each new version. The squads page also shows an Update available badge either way."
+					})] })]
 				}),
 				update && update.state !== "idle" && update.log && /* @__PURE__ */ jsxs("details", {
 					className: "dsq-update-log",
@@ -2101,8 +2151,8 @@ var SECTIONS = [{
 	hint: "App name and version",
 	icon: /* @__PURE__ */ jsx(Info, { size: 15 })
 }];
-function MorePage({ onBack }) {
-	const [section, setSection] = useState("logs");
+function MorePage({ onBack, initial, updateAvailable = false }) {
+	const [section, setSection] = useState(initial ?? "logs");
 	const current = SECTIONS.find((s) => s.key === section) ?? SECTIONS[0];
 	return /* @__PURE__ */ jsxs("div", {
 		className: "dsq-more",
@@ -2127,7 +2177,14 @@ function MorePage({ onBack }) {
 					"aria-current": s.key === section ? "page" : void 0,
 					title: s.hint,
 					onClick: () => setSection(s.key),
-					children: [s.icon, /* @__PURE__ */ jsx("span", { children: s.label })]
+					children: [
+						s.icon,
+						/* @__PURE__ */ jsx("span", { children: s.label }),
+						s.key === "about" && updateAvailable && /* @__PURE__ */ jsx("span", {
+							className: "dsq-more-dot",
+							"aria-label": "Update available"
+						})
+					]
 				}, s.key))
 			}), /* @__PURE__ */ jsxs("main", {
 				className: "dsq-more-main",
@@ -2398,6 +2455,12 @@ var css = `
 .dsq-steer-body{padding:0 12px 12px 36px}
 .dsq-steer-body label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted,#656d76)}
 .dsq-steer-body textarea{font:inherit;font-size:13px;padding:8px;border-radius:8px;border:1px solid var(--border,#d0d7de);background:var(--bg-accent,#f6f8fa);color:var(--text,#1f2328);resize:vertical}
+.dsq-update-flag{flex:none;border:1px solid color-mix(in srgb,var(--accent,#6e56cf) 55%,transparent);background:color-mix(in srgb,var(--accent,#6e56cf) 12%,transparent);color:var(--text,#1f2328);border-radius:999px;padding:3px 10px;font:inherit;font-size:11px;font-weight:600;cursor:pointer}
+.dsq-update-flag:hover{background:color-mix(in srgb,var(--accent,#6e56cf) 20%,transparent)}
+.dsq-more-dot{width:7px;height:7px;border-radius:50%;margin-left:auto;background:var(--accent,#6e56cf)}
+.dsq-notify-toggle{display:flex;align-items:flex-start;gap:8px;font-size:13px;cursor:pointer;padding-top:6px;border-top:1px solid var(--border,#d0d7de)}
+.dsq-notify-toggle input{margin-top:3px}
+.dsq-notify-toggle>span{display:flex;flex-direction:column;gap:2px}
 @media (max-width:720px){.dsq-more-body{grid-template-columns:1fr}.dsq-more-nav{flex-direction:row;position:static;overflow-x:auto}.dsq-more-item{width:auto}.dsq-log-time{width:auto}.dsq-log summary{flex-wrap:wrap}.dsq-ev{grid-template-columns:auto 1fr}.dsq-ev-time,.dsq-ev-ms{display:none}.dsq-dbg-decision,.dsq-dbg summary{grid-template-columns:auto 1fr}.dsq-dbg-body{padding-left:0}}
 @media (max-width:560px){.dsq-steer-body{padding-left:12px}.dsq-form{grid-template-columns:1fr}.dsq-steps li{min-width:100%}}
 `;
@@ -2538,10 +2601,14 @@ function LinesPage() {
 	const editing = view.kind === "edit" ? state.lines.find((l) => l.id === view.id) ?? null : null;
 	if (view.kind === "more") return /* @__PURE__ */ jsxs("div", {
 		className: "dsq-page",
-		children: [/* @__PURE__ */ jsx("style", { children: css }), /* @__PURE__ */ jsx(MorePage, { onBack: () => {
-			setView({ kind: "list" });
-			refresh();
-		} })]
+		children: [/* @__PURE__ */ jsx("style", { children: css }), /* @__PURE__ */ jsx(MorePage, {
+			initial: view.section,
+			updateAvailable: !!state.update,
+			onBack: () => {
+				setView({ kind: "list" });
+				refresh();
+			}
+		})]
 	});
 	if (view.kind !== "list") return /* @__PURE__ */ jsxs("div", {
 		className: "dsq-page",
@@ -2581,6 +2648,16 @@ function LinesPage() {
 					/* @__PURE__ */ jsxs("div", {
 						className: "dsq-actions",
 						children: [
+							state.update && /* @__PURE__ */ jsx("button", {
+								type: "button",
+								className: "dsq-update-flag",
+								onClick: () => setView({
+									kind: "more",
+									section: "about"
+								}),
+								title: `Delivery Squad ${state.update.latest} is available (you have ${state.update.installed}). Open About to update.`,
+								children: "Update available"
+							}),
 							state.debug?.on && /* @__PURE__ */ jsx("button", {
 								type: "button",
 								className: "dsq-log-debug dsq-debug-flag",

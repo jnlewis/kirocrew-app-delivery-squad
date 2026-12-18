@@ -36,6 +36,15 @@ APP_NAME = "delivery-squad"
 GIT_TIMEOUT = 90
 UPDATE_STATE = "update-state.json"
 UPDATE_LOG = "update.log"
+# The last check's result, kept for the badge, the About page and the bell note.
+CHECK_CACHE = "update-check.json"
+# The version the bell note last announced (written by workers/update_notify.py).
+NOTIFY_LEDGER = "update-notified.json"
+CHECK_EVERY_SECS = 6 * 3600
+NOTIFY_KEY = "update_notify"
+NOTIFY_JOB = "delivery-squad:update-notify"
+NOTIFY_SCRIPT = "workers/update_notify.py:run"
+NOTIFY_EVERY_SECS = 3600
 # Kiro Crew's clones run nothing the repository supplies; neither do these git calls.
 _GIT_SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never",
              "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always"]
@@ -187,6 +196,65 @@ def check(app_dir: Path = APP_DIR, data_home: Path | None = None) -> dict[str, A
         return out
     out["update_available"] = is_newer(out["latest"], installed)
     return out
+
+
+# ── saved result, background checks, bell notes ──────────────────────────────
+
+
+def _write(path: Path, data: dict[str, Any]) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    os.replace(tmp, path)
+
+
+def check_and_save(data_dir: Any, app_dir: Path = APP_DIR, data_home: Path | None = None) -> dict[str, Any]:
+    """Check now and save the result, so the badge and the bell note can read it."""
+    result = check(app_dir, data_home)
+    if data_dir:
+        folder = Path(data_dir)
+        folder.mkdir(parents=True, exist_ok=True)
+        _write(folder / CHECK_CACHE, result)
+    return result
+
+
+def saved(data_dir: Any, app_dir: Path = APP_DIR) -> dict[str, Any] | None:
+    """The last saved check, compared with the version installed now (an update
+    since that check means the newer version may already be here)."""
+    try:
+        data = json.loads((Path(data_dir) / CHECK_CACHE).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    installed = installed_version(app_dir)
+    latest = data.get("latest") if isinstance(data.get("latest"), str) else None
+    return {**data, "installed": installed,
+            "update_available": bool(latest and not data.get("error") and is_newer(latest, installed))}
+
+
+def check_due(data_dir: Any, now: float | None = None) -> bool:
+    last = (saved(data_dir) or {}).get("checked_at")
+    if isinstance(last, bool) or not isinstance(last, (int, float)):
+        return True
+    return (now or time.time()) - last >= CHECK_EVERY_SECS
+
+
+def notify_on(storage: Any) -> bool:
+    """Bell notes about new versions are on unless the owner turned them off."""
+    raw = storage.get(NOTIFY_KEY) if storage is not None else None
+    return not (isinstance(raw, dict) and raw.get("on") is False)
+
+
+def set_notify(storage: Any, on: bool) -> None:
+    storage.set(NOTIFY_KEY, {"on": bool(on)})
+
+
+def notify_message(data_dir: Any) -> str:
+    """The update-notify job's message: where the saved check and the ledger live."""
+    folder = Path(data_dir)
+    return json.dumps({"cache": str(folder / CHECK_CACHE), "ledger": str(folder / NOTIFY_LEDGER)})
 
 
 # ── update ───────────────────────────────────────────────────────────────────

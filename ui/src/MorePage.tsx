@@ -4,7 +4,8 @@ import { Btn } from '@kirocrew/app-sdk/ui'
 import AboutPage from './AboutPage'
 import LogsPage from './LogsPage'
 
-type Section = 'logs' | 'about'
+export type MoreSection = 'logs' | 'about'
+type Section = MoreSection
 
 // Pages for advanced users. Add an entry here and a case below for each new page.
 const SECTIONS: { key: Section; label: string; hint: string; icon: ReactNode }[] = [
@@ -12,8 +13,12 @@ const SECTIONS: { key: Section; label: string; hint: string; icon: ReactNode }[]
   { key: 'about', label: 'About', hint: 'App name and version', icon: <Info size={15} /> },
 ]
 
-export default function MorePage({ onBack }: { onBack: () => void }) {
-  const [section, setSection] = useState<Section>('logs')
+export default function MorePage({ onBack, initial, updateAvailable = false }: {
+  onBack: () => void
+  initial?: Section
+  updateAvailable?: boolean
+}) {
+  const [section, setSection] = useState<Section>(initial ?? 'logs')
   const current = SECTIONS.find((s) => s.key === section) ?? SECTIONS[0]
   return (
     <div className="dsq-more">
@@ -36,6 +41,7 @@ export default function MorePage({ onBack }: { onBack: () => void }) {
             >
               {s.icon}
               <span>{s.label}</span>
+              {s.key === 'about' && updateAvailable && <span className="dsq-more-dot" aria-label="Update available" />}
             </button>
           ))}
         </nav>
