@@ -1,12 +1,13 @@
 import { Fragment, useMemo, useState, type ReactNode } from 'react'
-import { ArrowDown, AtSign, Check, ChevronLeft, ChevronRight, ListChecks, RefreshCw, Users, X } from 'lucide-react'
+import { ArrowDown, AtSign, Check, ChevronLeft, ChevronRight, ListChecks, RefreshCw, ShieldCheck, Users, X } from 'lucide-react'
 import { Badge, Btn, ErrorNotice, Input } from '@kirocrew/app-sdk/ui'
 import RepoPicker from './RepoPicker'
 import { ACTIVE, META, WIZARD_FLOW, type Connector, type GateKey, type GateMeta, type PersonaMeta } from './personas'
-import { ROLES, type Engineer, type GitHubStatus, type Line, type LineFields, type ModelOption, type RepoOption, type Role } from './api'
+import { ROLES, type Access, type Engineer, type GitHubStatus, type Line, type LineFields, type ModelOption, type RepoOption, type Role } from './api'
 
 const SQUAD_LABEL = 'Delivery Squad'
-const STEPS = ['Code repository', 'Issue tracker', 'Workers', 'Steering & guardrails', 'Save'] as const
+const STEPS = ['Code repository', 'Issue tracker', 'Workers', 'Steering & security', 'Save'] as const
+const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/
 const STEERING_HINT: Record<Role, string> = {
   analyst: 'e.g. Our users are café staff on tablets. Write stories from the customer and barista point of view.',
   developer: 'e.g. This is a Next.js app using pnpm. Put API handlers in app/api. Run pnpm test before opening a PR.',
@@ -22,7 +23,6 @@ const GUARDRAIL_HINT: Record<Role, string> = {
 
 interface EngineerDraft {
   model: string
-  approvers: string
   agent: string
   steering: string
   guardrails: string
@@ -32,7 +32,6 @@ interface EngineerDraft {
 function toDraft(role: Role, e: Engineer): EngineerDraft {
   return {
     model: e.model,
-    approvers: e.approvers.join(', '),
     agent: e.agent,
     steering: e.steering,
     guardrails: e.guardrails.join('\n'),
@@ -44,7 +43,6 @@ function fromDraft(role: Role, d: EngineerDraft): Engineer {
   return {
     name: META[role].title,
     model: d.model,
-    approvers: d.approvers.split(/[\s,]+/).filter(Boolean),
     agent: d.agent.trim(),
     steering: d.steering.trim(),
     guardrails: d.guardrails.split('\n').map((g) => g.trim()).filter(Boolean),
@@ -98,6 +96,8 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
   const [interval, setIntervalSecs] = useState(String(editing?.interval_secs ?? defaults.interval_secs))
   const [workspace, setWorkspace] = useState(editing?.workspace ?? '')
   const [requireLabel, setRequireLabel] = useState(editing?.require_label ?? false)
+  const [access, setAccess] = useState<Access>(editing?.access ?? 'owners')
+  const [allowlist, setAllowlist] = useState((editing?.allowlist ?? []).join(', '))
   const [shared, setShared] = useState({
     steering: editing?.steering ?? '',
     guardrails: (editing?.guardrails ?? []).join('\n'),
@@ -115,6 +115,8 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
     ? (issueOverride ?? '')
     : (issueOverride && codeRepos.includes(issueOverride) ? issueOverride : (codeRepos[0] ?? ''))
   const lineName = nameTouched ? name : (issueRepo.split('/')[1] ?? '')
+  const allowed = allowlist.split(/[\s,]+/).map((l) => l.replace(/^@/, '')).filter(Boolean)
+  const badLogin = access === 'list' ? allowed.find((l) => !LOGIN.test(l)) : undefined
 
   // Repositories another line already uses cannot be picked again.
   const { takenCode, takenIssue } = useMemo(() => {
@@ -136,7 +138,7 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
     ghBlocked ? [ghError] : codeRepos.length ? [] : ['Select at least one repository.'],
     issueRepo ? (takenIssue[issueRepo.toLowerCase()] ? [`${issueRepo} is already the issue tracker for “${takenIssue[issueRepo.toLowerCase()]}”.`] : []) : ['Select the repository to read issues from.'],
     [...ROLES.flatMap((r) => engineerErrors(r, engineers[r])), ...intervalErrors(interval), ...workspaceErrors(workspace)],
-    [],
+    badLogin ? [`“${badLogin}” is not a GitHub user name.`] : [],
     ghBlocked
       ? [ghError]
       : !lineName.trim()
@@ -173,6 +175,8 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
         interval_secs: Number.parseInt(interval, 10),
         workspace: workspace.trim(),
         require_label: requireLabel,
+        access,
+        allowlist: access === 'list' ? allowed : [],
         steering: shared.steering.trim(),
         guardrails: shared.guardrails.split('\n').map((g) => g.trim()).filter(Boolean),
         auto_build: bypass.auto_build,
@@ -335,10 +339,10 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
 
         {step === 3 && (
           <section>
-            <h3>What should your workers know?</h3>
+            <SecurityPanel issueRepo={issueRepo} access={access} onAccess={setAccess} allowlist={allowlist} onAllowlist={setAllowlist} />
+            <h3>What should your workers know? (Optional)</h3>
             <p className="dsq-hint">
               Steering is background on your project that the code doesn't tell them. Guardrails are rules they must follow.
-              Both are optional. Add them for every worker, and open a worker to add anything only it needs.
             </p>
             <div className="dsq-steer-list">
               <SteeringSection
@@ -381,6 +385,7 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
               <dt>Workspace</dt><dd><code>{workspace.trim() || `${defaults.workspace_root}/<squad id>`}</code></dd>
               <dt>Approval</dt><dd>{bypass.auto_build ? 'Bypassed: the developer builds without waiting' : 'A person replies /approve to each plan'}</dd>
               <dt>Merge</dt><dd>{bypass.auto_merge ? 'Bypassed: the reviewer merges what it approves' : 'A person merges each approved PR'}</dd>
+              <dt>Who can direct it</dt><dd>{ACCESS_SUMMARY[access]}{access === 'list' && allowed.map((l) => <code key={l}>{l}</code>)}</dd>
               <dt>All workers</dt><dd>{steeringSummary(shared.steering, shared.guardrails)}</dd>
               {ROLES.map((role) => {
                 const d = engineers[role]
@@ -405,7 +410,7 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
         {blocking.length > 0 && <span className="dsq-hint dsq-warn">{blocking[0]}</span>}
         {step < STEPS.length - 1 ? (
           <Btn type="button" primary disabled={blocking.length > 0} onClick={() => go(step + 1)}>
-            {step === 3 && !shared.steering.trim() && !shared.guardrails.trim() && ROLES.every((r) => !engineers[r].steering.trim() && !engineers[r].guardrails.trim()) ? 'Skip' : 'Next'} <ChevronRight size={14} />
+            Next <ChevronRight size={14} />
           </Btn>
         ) : (
           <Btn type="button" primary busy={saving} disabled={blocking.length > 0} onClick={() => void save()}>
@@ -528,10 +533,7 @@ function PersonaForm({ step, meta, draft, models, onChange }: {
               <Input type="number" min={1} max={10} value={draft.limit} onChange={(e) => onChange({ limit: e.target.value })} />
             </label>
           )}
-          <label className={meta.limit ? '' : 'dsq-wide'}>Approvers (GitHub logins; blank = issue repo owner)
-            <Input value={draft.approvers} placeholder="login1, login2" onChange={(e) => onChange({ approvers: e.target.value })} />
-          </label>
-          <label>Agent (blank = default)
+          <label className={meta.limit ? '' : 'dsq-wide'}>Agent (blank = default)
             <Input value={draft.agent} placeholder="default" onChange={(e) => onChange({ agent: e.target.value })} />
           </label>
         </div>
@@ -580,5 +582,58 @@ function SteeringSection({ icon, title, hint, steering, guardrails, steeringHint
         </label>
       </div>
     </details>
+  )
+}
+
+const ACCESS_SUMMARY: Record<Access, string> = {
+  owners: 'Owners only',
+  anyone: 'Anyone who can raise issues',
+  list: 'Owners and ',
+}
+
+function SecurityPanel({ issueRepo, access, onAccess, allowlist, onAllowlist }: {
+  issueRepo: string
+  access: Access
+  onAccess: (value: Access) => void
+  allowlist: string
+  onAllowlist: (value: string) => void
+}) {
+  const options: { key: Access; title: string; hint: string; tag?: string }[] = [
+    { key: 'owners', title: 'Owners only', hint: `The owner of ${issueRepo || 'the issue repository'}. For an organization's repository, its admins.` },
+    { key: 'anyone', title: 'Anyone who has access to raise issues', hint: `Anyone who can open an issue on ${issueRepo || 'the issue repository'}.` },
+    { key: 'list', title: 'Whitelisted user names', hint: 'The GitHub users you list here.', tag: 'Includes owners automatically' },
+  ]
+  return (
+    <div className="dsq-security">
+      <h3><ShieldCheck size={16} /> Security</h3>
+      <p className="dsq-hint">
+        Who can get the squad to work: open an issue it picks up, reply <code>/approve</code> to a plan, <code>/stop</code> work,
+        give feedback, and ask a worker something with an @mention. Everyone else is ignored.
+      </p>
+      <div className="dsq-radio-list" role="radiogroup" aria-label="Who can get the squad to work">
+        {options.map((o) => (
+          <button key={o.key} type="button" role="radio" aria-checked={access === o.key}
+            className={`dsq-repo-row${access === o.key ? ' is-on' : ''}`} onClick={() => onAccess(o.key)}>
+            <span className="dsq-box is-radio">{access === o.key && <Check size={12} />}</span>
+            <span className="dsq-repo-main">
+              <span className="dsq-security-title">{o.title}{o.tag && <Badge variant="aim">{o.tag}</Badge>}</span>
+              <span className="dsq-repo-desc dsq-wrap">{o.hint}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+      {access === 'anyone' && (
+        <p className="dsq-hint dsq-warn">
+          On a public repository that is anyone with a GitHub account. They can start work, approve plans and steer the
+          AI workers through what they write, and the workers act with your <code>gh</code> sign-in.
+        </p>
+      )}
+      {access === 'list' && (
+        <label className="dsq-field">Whitelist users (GitHub user names, separated by commas)
+          <Input value={allowlist} placeholder="e.g. weisintheraisin, octocat" spellCheck={false}
+            onChange={(e) => onAllowlist(e.target.value)} />
+        </label>
+      )}
+    </div>
   )
 }

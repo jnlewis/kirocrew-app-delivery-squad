@@ -5,11 +5,11 @@ const BASE = '/api/apps/delivery-squad'
 export type Role = 'analyst' | 'developer' | 'reviewer'
 export const ROLES: Role[] = ['analyst', 'developer', 'reviewer']
 export type LineStatus = 'stopped' | 'running' | 'auto_paused'
+export type Access = 'owners' | 'anyone' | 'list'
 
 export interface Engineer {
   name: string
   model: string
-  approvers: string[]
   agent: string
   steering: string
   guardrails: string[]
@@ -37,6 +37,9 @@ export interface LineFields {
   workspace: string
   /** Only act on issues and PRs labelled "Delivery Squad". */
   require_label: boolean
+  /** Who can get the squad to work: owners only, anyone who can open issues, or owners plus a whitelist. */
+  access: Access
+  allowlist: string[]
   /** Steering and guardrails for every worker; each worker can add its own. */
   steering: string
   guardrails: string[]

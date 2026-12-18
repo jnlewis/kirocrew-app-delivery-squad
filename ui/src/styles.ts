@@ -265,6 +265,11 @@ export const css = `
 .dsq-notify-toggle{display:flex;align-items:flex-start;gap:8px;font-size:13px;cursor:pointer;padding-top:6px;border-top:1px solid var(--border,#d0d7de)}
 .dsq-notify-toggle input{margin-top:3px}
 .dsq-notify-toggle>span{display:flex;flex-direction:column;gap:2px}
+.dsq-security{display:flex;flex-direction:column;gap:10px;padding:14px;margin-bottom:8px;border:1px solid var(--border,#d0d7de);border-radius:10px;background:var(--bg-accent,#f6f8fa);color:var(--text,#1f2328)}
+.dsq-security h3{display:flex;align-items:center;gap:6px}
+.dsq-security .dsq-radio-list{background:var(--card,transparent)}
+.dsq-security-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:600}
+.dsq-repo-desc.dsq-wrap{white-space:normal}
 @media (max-width:720px){.dsq-more-body{grid-template-columns:1fr}.dsq-more-nav{flex-direction:row;position:static;overflow-x:auto}.dsq-more-item{width:auto}.dsq-log-time{width:auto}.dsq-log summary{flex-wrap:wrap}.dsq-ev{grid-template-columns:auto 1fr}.dsq-ev-time,.dsq-ev-ms{display:none}.dsq-dbg-decision,.dsq-dbg summary{grid-template-columns:auto 1fr}.dsq-dbg-body{padding-left:0}}
 @media (max-width:560px){.dsq-steer-body{padding-left:12px}.dsq-form{grid-template-columns:1fr}.dsq-steps li{min-width:100%}}
 `

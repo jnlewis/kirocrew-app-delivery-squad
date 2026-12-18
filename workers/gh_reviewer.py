@@ -4,7 +4,7 @@ A Kiro Crew script cron (no model turn), third in an assembly line after
 gh_analyst.py and gh_developer.py. Its part of the job message is JSON:
 
   {"issue_repo": "owner/tracker", "code_repos": ["owner/api", "owner/web"],
-   "name": "Vega", "approvers": ["login"], "max_rounds": 3, "agent": "",
+   "name": "Vega", "access": "owners", "allowlist": [], "max_rounds": 3, "agent": "",
    "model": "", "workspace": "/abs/path", "folder": "My line",
    "steering": "", "guardrails": ["..."]}
 

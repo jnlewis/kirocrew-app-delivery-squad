@@ -122,7 +122,12 @@ class Cfg:
         self.repo = issue_repo
         self.owner, self.name = issue_repo.split("/")
         self.code_repos = list(dict.fromkeys(code))
-        self.approvers = set(c.get("approvers") or [self.owner])
+        # Who can get the squad to work; see allowed(). Messages from before v1.10 carry
+        # per-member "approvers" instead, read as a whitelist.
+        legacy = [str(a) for a in (c.get("approvers") or [])]
+        self.access = c.get("access") if c.get("access") in ("owners", "anyone", "list") else ("list" if legacy else "owners")
+        self.allowlist = {str(a).lower() for a in (c.get("allowlist") or legacy)}
+        self._owner_cache: dict[str, bool] = {}
         self.agent = str(c.get("agent", ""))
         self.model = str(c.get("model", ""))
         ws = str(c.get("workspace") or Path.home() / ".kiro" / "crew" / "workspace").rstrip("/")
@@ -150,7 +155,7 @@ class Cfg:
         _EVENT_CTX["member"] = self.role.lower()
         _open_debug(c.get("debug"))
         debug("config", issue_repo=self.issue_repo, code_repos=self.code_repos,
-              approvers=sorted(self.approvers), require_label=self.require_label,
+              access=self.access, allowlist=sorted(self.allowlist), require_label=self.require_label,
               auto_build=c.get("auto_build") is True, auto_merge=c.get("auto_merge") is True,
               poll_secs=self.poll, workspace=self.workspace, gh=shutil.which("gh") or "")
 
@@ -397,8 +402,43 @@ def first_line(c: dict) -> str:
     return (body(c).strip().splitlines() or [""])[0].strip().lower()
 
 
+def is_owner(cfg: Cfg, login: str) -> bool:
+    """The issue repository's owner or, for an organization's repository, one of its admins."""
+    key = login.lower()
+    if key == cfg.owner.lower():
+        return True
+    if key not in cfg._owner_cache:
+        try:
+            perm = gh(f"repos/{cfg.issue_repo}/collaborators/{urllib.parse.quote(login)}/permission") or {}
+            cfg._owner_cache[key] = perm.get("permission") == "admin"
+        except RuntimeError:
+            cfg._owner_cache[key] = False  # not a collaborator, or GitHub would not say
+    return cfg._owner_cache[key]
+
+
+def allowed(cfg: Cfg, login: str | None) -> bool:
+    """Whether *login* can get the squad to work (the squad's Security setting)."""
+    if not login:
+        return False
+    if cfg.access == "anyone":
+        return True
+    if cfg.access == "list" and login.lower() in cfg.allowlist:
+        return True
+    return is_owner(cfg, login)
+
+
+def who_may(cfg: Cfg) -> str:
+    """The Security setting in words, for debug-mode reasons."""
+    if cfg.access == "anyone":
+        return "anyone who can open issues"
+    if cfg.access == "list":
+        return f"owners and whitelisted users ({', '.join(sorted(cfg.allowlist)) or 'none listed'})"
+    return f"owners only ({cfg.owner} or its admins)"
+
+
 def is_approver(cfg: Cfg, c: dict) -> bool:
-    return (c.get("user") or {}).get("login") in cfg.approvers and AGENT_MARK not in body(c)
+    """A comment from someone the squad takes direction from, not from the squad itself."""
+    return AGENT_MARK not in body(c) and allowed(cfg, (c.get("user") or {}).get("login"))
 
 
 def mentions_any(c: dict) -> bool:
@@ -556,7 +596,7 @@ def pending_mentions(cfg: Cfg, handle: str, repo: str, numbers: set[int], kind: 
             decide(item, "skip", f"@{handle} mention by @{who}, but the squad is not working on this {kind}", comment=c.get("html_url"))
             continue
         if not is_approver(cfg, c):
-            decide(item, "skip", f"@{handle} mention by @{who}, who is not an approver ({', '.join(sorted(cfg.approvers))})",
+            decide(item, "skip", f"@{handle} mention by @{who}, who is not allowed to direct the squad: {who_may(cfg)}",
                    comment=c.get("html_url"))
             continue
         if ((c.get("reactions") or {}).get("eyes") or 0) > 0:

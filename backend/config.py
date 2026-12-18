@@ -89,9 +89,16 @@ def validate_workspace(value: Any) -> str:
     return path.rstrip("/") or "/"
 
 
+# Who can get the squad to work (start an issue, /approve, /stop, feedback, @mentions):
+#   owners  - the repository's owner; for an organization's repository, its admins
+#   anyone  - anyone who can open issues on the issue repository
+#   list    - the owners, plus the GitHub logins in "allowlist"
+ACCESS = ("owners", "anyone", "list")
+MAX_ALLOWLIST = 50
+
+
 def default_engineer(role: str) -> dict[str, Any]:
     common = {
-        "approvers": [],
         "agent": "",
         "steering": "",
         "guardrails": [],
@@ -149,13 +156,29 @@ def _lines(value: Any, field: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def validate_allowlist(value: Any) -> list[str]:
+    if isinstance(value, str):
+        value = [a for a in re.split(r"[\s,]+", value) if a]
+    if not isinstance(value, list) or len(value) > MAX_ALLOWLIST:
+        raise ValidationError(f"whitelist users must be up to {MAX_ALLOWLIST} GitHub logins")
+    out = []
+    for login in value:
+        login = login.strip().lstrip("@") if isinstance(login, str) else login
+        if not isinstance(login, str) or not _LOGIN.fullmatch(login):
+            raise ValidationError(f"“{login}” is not a GitHub login")
+        if login.lower() not in {o.lower() for o in out}:  # GitHub logins ignore case
+            out.append(login)
+    return out
+
+
 def validate_engineer(raw: Any, role: str, base: dict[str, Any] | None = None) -> dict[str, Any]:
     base = base or default_engineer(role)
     if not isinstance(raw, dict):
         raise ValidationError(f"{role} must be an object")
-    # ``dry_run`` (v0.6.4) and the per-member ``workspace`` (v0.8, now per line) were
-    # removed; a stored or submitted value is dropped.
-    merged = {**base, **{k: v for k, v in raw.items() if k not in ("dry_run", "workspace")}}
+    # ``dry_run`` (v0.6.4), the per-member ``workspace`` (v0.8, now per line) and the
+    # per-member ``approvers`` (v1.10, now the squad's ``access``) were removed; a stored
+    # or submitted value is dropped.
+    merged = {**base, **{k: v for k, v in raw.items() if k not in ("dry_run", "workspace", "approvers")}}
     unknown = set(merged) - set(base)
     if unknown:
         raise ValidationError(f"{role} has unknown fields: {', '.join(sorted(unknown))}")
@@ -165,15 +188,6 @@ def validate_engineer(raw: Any, role: str, base: dict[str, Any] | None = None) -
     # submitted custom name from v0.5 and earlier is accepted and replaced.
     name = label
 
-    approvers = merged["approvers"]
-    if isinstance(approvers, str):
-        approvers = [a for a in re.split(r"[\s,]+", approvers) if a]
-    if not isinstance(approvers, list) or len(approvers) > 20:
-        raise ValidationError(f"{label} approvers must be up to 20 GitHub logins")
-    for login in approvers:
-        if not isinstance(login, str) or not _LOGIN.fullmatch(login):
-            raise ValidationError(f"{label} approvers contain an invalid GitHub login")
-
 
     steering = merged["steering"]
     if not isinstance(steering, str) or len(steering) > MAX_STEERING or "\0" in steering:
@@ -182,7 +196,6 @@ def validate_engineer(raw: Any, role: str, base: dict[str, Any] | None = None) -
     out = {
         "name": name,
         "model": _str(merged["model"], f"{label} model", _MODEL),
-        "approvers": list(dict.fromkeys(approvers)),
         "agent": _str(merged["agent"], f"{label} agent", _AGENT),
         "steering": steering.strip(),
         "guardrails": _lines(merged["guardrails"], f"{label} guardrails"),
@@ -198,7 +211,7 @@ def validate_line(raw: Any, base: dict[str, Any] | None = None) -> dict[str, Any
     if not isinstance(raw, dict):
         raise ValidationError("squad must be an object")
     allowed = {"name", "code_repos", "issue_repo", "interval_secs", "workspace", "clone_layout", "require_label",
-               "steering", "guardrails", *GATES, *ROLES}
+               "steering", "guardrails", "access", "allowlist", *GATES, *ROLES}
     unknown = set(raw) - allowed
     if unknown:
         raise ValidationError(f"unknown fields: {', '.join(sorted(unknown))}")
@@ -238,7 +251,11 @@ def validate_line(raw: Any, base: dict[str, Any] | None = None) -> dict[str, Any
         **{gate: _bool(raw.get(gate, base.get(gate, False)), title) for gate, title in GATES.items()},
         "steering": steering.strip(),
         "guardrails": _lines(raw.get("guardrails", base.get("guardrails", [])), "guardrails for all workers"),
+        "access": raw.get("access", base.get("access", "owners")),
+        "allowlist": validate_allowlist(raw.get("allowlist", base.get("allowlist", []))),
     }
+    if out["access"] not in ACCESS:
+        raise ValidationError("choose who can get the squad to work")
     for role in ROLES:
         out[role] = validate_engineer(raw.get(role, {}), role, base.get(role))
     return out
@@ -282,7 +299,7 @@ def new_line(fields: dict[str, Any]) -> dict[str, Any]:
 def _upgrade_record(rec: dict[str, Any]) -> dict[str, Any]:
     """Accept a v0.2/v0.3 record: interval per engineer, ``builder`` for the developer, no analyst."""
     out = {k: rec[k] for k in ("name", "code_repos", "issue_repo", "interval_secs", "workspace", "clone_layout",
-                               "require_label", "steering", "guardrails", *GATES) if k in rec}
+                               "require_label", "steering", "guardrails", "access", "allowlist", *GATES) if k in rec}
     rec = {**rec, "developer": rec.get("developer") or rec.get("builder") or {}}
     if "workspace" not in out:
         # Before v0.8 each member had its own workspace and clones sat at <workspace>/<repo>.
@@ -291,6 +308,13 @@ def _upgrade_record(rec: dict[str, Any]) -> dict[str, Any]:
                     if isinstance(rec.get(r), dict) and rec[r].get("workspace")), None)
         out["workspace"] = old or LEGACY_WORKSPACE
         out["clone_layout"] = "name"
+    if "access" not in out:
+        # Before v1.10 each member had its own approvers, blank meaning the repo owner.
+        # Their union becomes the squad's whitelist, which always includes the owners.
+        legacy = [a for r in ROLES if isinstance(rec.get(r), dict)
+                  for a in (rec[r].get("approvers") or []) if isinstance(a, str)]
+        out["access"] = "list" if legacy else "owners"
+        out["allowlist"] = list(dict.fromkeys(legacy))
     for role in ROLES:
         eng = dict(rec.get(role) or {})
         old = eng.pop("interval_secs", None)
@@ -348,7 +372,8 @@ def _part(line: dict[str, Any], role: str) -> dict[str, Any]:
         "code_repos": line["code_repos"],
         "folder": line["name"],
         "name": e["name"],
-        "approvers": e["approvers"],
+        "access": line.get("access", "owners"),
+        "allowlist": line.get("allowlist", []),
         "agent": e["agent"],
         "model": e["model"],
         "workspace": line["workspace"],

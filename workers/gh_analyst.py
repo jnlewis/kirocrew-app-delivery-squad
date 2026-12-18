@@ -4,7 +4,7 @@ A Kiro Crew script cron (no model turn), first in an assembly line. Its part of
 the job message is JSON:
 
   {"issue_repo": "owner/tracker", "code_repos": ["owner/api"], "name": "Iris",
-   "approvers": ["login"], "agent": "", "model": "", "workspace": "/abs/path",
+   "access": "owners", "allowlist": [], "agent": "", "model": "", "workspace": "/abs/path",
    "folder": "My line", "steering": "", "guardrails": ["..."]}
 
 Issue labels it owns (see squad_common.py for the whole flow):
@@ -88,9 +88,9 @@ def run(ctx) -> None:
             squad.decide(f"#{n}", "skip", f"labelled `{state}`: past the analyst's stage, or stopped", **facts)
             continue  # past the analyst, or stopped
         author = (issue.get("user") or {}).get("login")
-        if state is None and author not in cfg.approvers:
-            squad.decide(f"#{n}", "skip", f"opened by @{author}, who is not an approver "
-                         f"({', '.join(sorted(cfg.approvers))}); only approvers' issues start work", **facts)
+        if state is None and not squad.allowed(cfg, author):
+            squad.decide(f"#{n}", "skip", f"opened by @{author}, who is not allowed to start work. "
+                         f"Security allows {squad.who_may(cfg)}", **facts)
             continue  # only approvers' issues start work
 
         cs = squad.comments(cfg.issue_repo, n) if issue.get("comments") else []

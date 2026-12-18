@@ -41,8 +41,11 @@ and merging the pull request. Either one can be handed to the squad instead.
   pull request, and that member answers in a comment.
 - **Share the work.** Turn on the `Delivery Squad` label filter so the squad only
   takes the issues you hand it, leaving the rest to people or other agents.
-- **Steer it.** Give each member background on your project and guardrails it must
-  follow.
+- **Steer it.** Give every worker, or just one, background on your project and guardrails
+  it must follow.
+- **Choose who directs it.** The squad only takes work, approvals and feedback from the
+  repository's owners, from a whitelist of GitHub users plus the owners, or from anyone
+  who can open issues.
 - **See it working.** Each squad shows its members, their active tasks and a
   countdown to the next check. Start and stop a squad with one click, or press **Run now**
   to check right away (the countdown then starts again).

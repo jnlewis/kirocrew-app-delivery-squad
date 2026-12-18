@@ -1,6 +1,6 @@
 import { useAppApi, useLanguageGeneration } from "@kirocrew/app-sdk";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowLeft, AtSign, Bug, ChartColumn, Check, ChevronLeft, ChevronRight, CircleDot, Clock, Copy, Download, Ellipsis, FastForward, FlaskConical, FolderGit2, GitMerge, Hammer, Info, ListChecks, Lock, MessageSquare, NotebookPen, Pencil, Play, Plus, RefreshCw, Rocket, RotateCw, ScrollText, Search, SearchCheck, Square, Trash2, UserCheck, Users, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, AtSign, Bug, ChartColumn, Check, ChevronLeft, ChevronRight, CircleDot, Clock, Copy, Download, Ellipsis, FastForward, FlaskConical, FolderGit2, GitMerge, Hammer, Info, ListChecks, Lock, MessageSquare, NotebookPen, Pencil, Play, Plus, RefreshCw, Rocket, RotateCw, ScrollText, Search, SearchCheck, ShieldCheck, Square, Trash2, UserCheck, Users, X } from "lucide-react";
 import { Badge, Btn, Card, ContentSkeleton, EmptyState, ErrorNotice, Input } from "@kirocrew/app-sdk/ui";
 import { Fragment as Fragment$1, jsx, jsxs } from "react/jsx-runtime";
 // src/api.ts
@@ -338,7 +338,7 @@ var WIZARD_FLOW = [
 			key: "auto_build",
 			title: "Human approval",
 			icon: /* @__PURE__ */ jsx(UserCheck, { size: 16 }),
-			description: "An approver replies /approve to the plan before building starts.",
+			description: "Someone the Security setting allows replies /approve to the plan before building starts.",
 			bypassLabel: "Bypass: build without waiting for approval",
 			bypassedDescription: "Skipped. The developer starts building on its next check after it posts the plan."
 		},
@@ -394,9 +394,10 @@ var STEPS = [
 	"Code repository",
 	"Issue tracker",
 	"Workers",
-	"Steering & guardrails",
+	"Steering & security",
 	"Save"
 ];
+var LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 var STEERING_HINT = {
 	analyst: "e.g. Our users are café staff on tablets. Write stories from the customer and barista point of view.",
 	developer: "e.g. This is a Next.js app using pnpm. Put API handlers in app/api. Run pnpm test before opening a PR.",
@@ -412,7 +413,6 @@ var GUARDRAIL_HINT = {
 function toDraft(role, e) {
 	return {
 		model: e.model,
-		approvers: e.approvers.join(", "),
 		agent: e.agent,
 		steering: e.steering,
 		guardrails: e.guardrails.join("\n"),
@@ -423,7 +423,6 @@ function fromDraft(role, d) {
 	return {
 		name: META[role].title,
 		model: d.model,
-		approvers: d.approvers.split(/[\s,]+/).filter(Boolean),
 		agent: d.agent.trim(),
 		steering: d.steering.trim(),
 		guardrails: d.guardrails.split("\n").map((g) => g.trim()).filter(Boolean),
@@ -455,6 +454,8 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 	const [interval, setIntervalSecs] = useState(String(editing?.interval_secs ?? defaults.interval_secs));
 	const [workspace, setWorkspace] = useState(editing?.workspace ?? "");
 	const [requireLabel, setRequireLabel] = useState(editing?.require_label ?? false);
+	const [access, setAccess] = useState(editing?.access ?? "owners");
+	const [allowlist, setAllowlist] = useState((editing?.allowlist ?? []).join(", "));
 	const [shared, setShared] = useState({
 		steering: editing?.steering ?? "",
 		guardrails: (editing?.guardrails ?? []).join("\n")
@@ -469,6 +470,8 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 	const [error, setError] = useState(null);
 	const issueRepo = showOtherIssue ? issueOverride ?? "" : issueOverride && codeRepos.includes(issueOverride) ? issueOverride : codeRepos[0] ?? "";
 	const lineName = nameTouched ? name : issueRepo.split("/")[1] ?? "";
+	const allowed = allowlist.split(/[\s,]+/).map((l) => l.replace(/^@/, "")).filter(Boolean);
+	const badLogin = access === "list" ? allowed.find((l) => !LOGIN.test(l)) : void 0;
 	const { takenCode, takenIssue } = useMemo(() => {
 		const code = {};
 		const issue = {};
@@ -494,7 +497,7 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 			...intervalErrors(interval),
 			...workspaceErrors(workspace)
 		],
-		[],
+		badLogin ? [`“${badLogin}” is not a GitHub user name.`] : [],
 		ghBlocked ? [ghError] : !lineName.trim() ? ["Give the squad a name."] : allLines.some((l) => l.id !== editing?.id && l.name.toLowerCase() === lineName.trim().replace(/\s+/g, " ").toLowerCase()) ? [`Another squad is already called “${lineName.trim()}”.`] : []
 	];
 	const blocking = stepErrors[step];
@@ -528,6 +531,8 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 				interval_secs: Number.parseInt(interval, 10),
 				workspace: workspace.trim(),
 				require_label: requireLabel,
+				access,
+				allowlist: access === "list" ? allowed : [],
 				steering: shared.steering.trim(),
 				guardrails: shared.guardrails.split("\n").map((g) => g.trim()).filter(Boolean),
 				auto_build: bypass.auto_build,
@@ -757,10 +762,17 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 						})
 					] }),
 					step === 3 && /* @__PURE__ */ jsxs("section", { children: [
-						/* @__PURE__ */ jsx("h3", { children: "What should your workers know?" }),
+						/* @__PURE__ */ jsx(SecurityPanel, {
+							issueRepo,
+							access,
+							onAccess: setAccess,
+							allowlist,
+							onAllowlist: setAllowlist
+						}),
+						/* @__PURE__ */ jsx("h3", { children: "What should your workers know? (Optional)" }),
 						/* @__PURE__ */ jsx("p", {
 							className: "dsq-hint",
-							children: "Steering is background on your project that the code doesn't tell them. Guardrails are rules they must follow. Both are optional. Add them for every worker, and open a worker to add anything only it needs."
+							children: "Steering is background on your project that the code doesn't tell them. Guardrails are rules they must follow."
 						}),
 						/* @__PURE__ */ jsxs("div", {
 							className: "dsq-steer-list",
@@ -824,6 +836,8 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 								/* @__PURE__ */ jsx("dd", { children: bypass.auto_build ? "Bypassed: the developer builds without waiting" : "A person replies /approve to each plan" }),
 								/* @__PURE__ */ jsx("dt", { children: "Merge" }),
 								/* @__PURE__ */ jsx("dd", { children: bypass.auto_merge ? "Bypassed: the reviewer merges what it approves" : "A person merges each approved PR" }),
+								/* @__PURE__ */ jsx("dt", { children: "Who can direct it" }),
+								/* @__PURE__ */ jsxs("dd", { children: [ACCESS_SUMMARY[access], access === "list" && allowed.map((l) => /* @__PURE__ */ jsx("code", { children: l }, l))] }),
 								/* @__PURE__ */ jsx("dt", { children: "All workers" }),
 								/* @__PURE__ */ jsx("dd", { children: steeringSummary(shared.steering, shared.guardrails) }),
 								ROLES.map((role) => {
@@ -862,11 +876,7 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 						primary: true,
 						disabled: blocking.length > 0,
 						onClick: () => go(step + 1),
-						children: [
-							step === 3 && !shared.steering.trim() && !shared.guardrails.trim() && ROLES.every((r) => !engineers[r].steering.trim() && !engineers[r].guardrails.trim()) ? "Skip" : "Next",
-							" ",
-							/* @__PURE__ */ jsx(ChevronRight, { size: 14 })
-						]
+						children: ["Next ", /* @__PURE__ */ jsx(ChevronRight, { size: 14 })]
 					}) : /* @__PURE__ */ jsxs(Btn, {
 						type: "button",
 						primary: true,
@@ -1086,28 +1096,20 @@ function PersonaForm({ step, meta, draft, models, onChange }) {
 				className: "dsq-advanced",
 				children: [/* @__PURE__ */ jsx("summary", { children: "Advanced" }), /* @__PURE__ */ jsxs("div", {
 					className: "dsq-form",
-					children: [
-						meta.limit && /* @__PURE__ */ jsxs("label", { children: [meta.limit.label, /* @__PURE__ */ jsx(Input, {
-							type: "number",
-							min: 1,
-							max: 10,
-							value: draft.limit,
-							onChange: (e) => onChange({ limit: e.target.value })
-						})] }),
-						/* @__PURE__ */ jsxs("label", {
-							className: meta.limit ? "" : "dsq-wide",
-							children: ["Approvers (GitHub logins; blank = issue repo owner)", /* @__PURE__ */ jsx(Input, {
-								value: draft.approvers,
-								placeholder: "login1, login2",
-								onChange: (e) => onChange({ approvers: e.target.value })
-							})]
-						}),
-						/* @__PURE__ */ jsxs("label", { children: ["Agent (blank = default)", /* @__PURE__ */ jsx(Input, {
+					children: [meta.limit && /* @__PURE__ */ jsxs("label", { children: [meta.limit.label, /* @__PURE__ */ jsx(Input, {
+						type: "number",
+						min: 1,
+						max: 10,
+						value: draft.limit,
+						onChange: (e) => onChange({ limit: e.target.value })
+					})] }), /* @__PURE__ */ jsxs("label", {
+						className: meta.limit ? "" : "dsq-wide",
+						children: ["Agent (blank = default)", /* @__PURE__ */ jsx(Input, {
 							value: draft.agent,
 							placeholder: "default",
 							onChange: (e) => onChange({ agent: e.target.value })
-						})] })
-					]
+						})]
+					})]
 				})]
 			})
 		]
@@ -1159,6 +1161,92 @@ function SteeringSection({ icon, title, hint, steering, guardrails, steeringHint
 				onChange: (e) => onChange({ guardrails: e.target.value })
 			})] })]
 		})]
+	});
+}
+var ACCESS_SUMMARY = {
+	owners: "Owners only",
+	anyone: "Anyone who can raise issues",
+	list: "Owners and "
+};
+function SecurityPanel({ issueRepo, access, onAccess, allowlist, onAllowlist }) {
+	const options = [
+		{
+			key: "owners",
+			title: "Owners only",
+			hint: `The owner of ${issueRepo || "the issue repository"}. For an organization's repository, its admins.`
+		},
+		{
+			key: "anyone",
+			title: "Anyone who has access to raise issues",
+			hint: `Anyone who can open an issue on ${issueRepo || "the issue repository"}.`
+		},
+		{
+			key: "list",
+			title: "Whitelisted user names",
+			hint: "The GitHub users you list here.",
+			tag: "Includes owners automatically"
+		}
+	];
+	return /* @__PURE__ */ jsxs("div", {
+		className: "dsq-security",
+		children: [
+			/* @__PURE__ */ jsxs("h3", { children: [/* @__PURE__ */ jsx(ShieldCheck, { size: 16 }), " Security"] }),
+			/* @__PURE__ */ jsxs("p", {
+				className: "dsq-hint",
+				children: [
+					"Who can get the squad to work: open an issue it picks up, reply ",
+					/* @__PURE__ */ jsx("code", { children: "/approve" }),
+					" to a plan, ",
+					/* @__PURE__ */ jsx("code", { children: "/stop" }),
+					" work, give feedback, and ask a worker something with an @mention. Everyone else is ignored."
+				]
+			}),
+			/* @__PURE__ */ jsx("div", {
+				className: "dsq-radio-list",
+				role: "radiogroup",
+				"aria-label": "Who can get the squad to work",
+				children: options.map((o) => /* @__PURE__ */ jsxs("button", {
+					type: "button",
+					role: "radio",
+					"aria-checked": access === o.key,
+					className: `dsq-repo-row${access === o.key ? " is-on" : ""}`,
+					onClick: () => onAccess(o.key),
+					children: [/* @__PURE__ */ jsx("span", {
+						className: "dsq-box is-radio",
+						children: access === o.key && /* @__PURE__ */ jsx(Check, { size: 12 })
+					}), /* @__PURE__ */ jsxs("span", {
+						className: "dsq-repo-main",
+						children: [/* @__PURE__ */ jsxs("span", {
+							className: "dsq-security-title",
+							children: [o.title, o.tag && /* @__PURE__ */ jsx(Badge, {
+								variant: "aim",
+								children: o.tag
+							})]
+						}), /* @__PURE__ */ jsx("span", {
+							className: "dsq-repo-desc dsq-wrap",
+							children: o.hint
+						})]
+					})]
+				}, o.key))
+			}),
+			access === "anyone" && /* @__PURE__ */ jsxs("p", {
+				className: "dsq-hint dsq-warn",
+				children: [
+					"On a public repository that is anyone with a GitHub account. They can start work, approve plans and steer the AI workers through what they write, and the workers act with your ",
+					/* @__PURE__ */ jsx("code", { children: "gh" }),
+					" sign-in."
+				]
+			}),
+			access === "list" && /* @__PURE__ */ jsxs("label", {
+				className: "dsq-field",
+				children: ["Whitelist users (GitHub user names, separated by commas)", /* @__PURE__ */ jsx(Input, {
+					value: allowlist,
+					placeholder: "e.g. weisintheraisin, octocat",
+					spellCheck: false,
+					onChange: (e) => onAllowlist(e.target.value)
+				})]
+			})
+		]
 	});
 }
 // src/AboutPage.tsx
@@ -2461,6 +2549,11 @@ var css = `
 .dsq-notify-toggle{display:flex;align-items:flex-start;gap:8px;font-size:13px;cursor:pointer;padding-top:6px;border-top:1px solid var(--border,#d0d7de)}
 .dsq-notify-toggle input{margin-top:3px}
 .dsq-notify-toggle>span{display:flex;flex-direction:column;gap:2px}
+.dsq-security{display:flex;flex-direction:column;gap:10px;padding:14px;margin-bottom:8px;border:1px solid var(--border,#d0d7de);border-radius:10px;background:var(--bg-accent,#f6f8fa);color:var(--text,#1f2328)}
+.dsq-security h3{display:flex;align-items:center;gap:6px}
+.dsq-security .dsq-radio-list{background:var(--card,transparent)}
+.dsq-security-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:600}
+.dsq-repo-desc.dsq-wrap{white-space:normal}
 @media (max-width:720px){.dsq-more-body{grid-template-columns:1fr}.dsq-more-nav{flex-direction:row;position:static;overflow-x:auto}.dsq-more-item{width:auto}.dsq-log-time{width:auto}.dsq-log summary{flex-wrap:wrap}.dsq-ev{grid-template-columns:auto 1fr}.dsq-ev-time,.dsq-ev-ms{display:none}.dsq-dbg-decision,.dsq-dbg summary{grid-template-columns:auto 1fr}.dsq-dbg-body{padding-left:0}}
 @media (max-width:560px){.dsq-steer-body{padding-left:12px}.dsq-form{grid-template-columns:1fr}.dsq-steps li{min-width:100%}}
 `;

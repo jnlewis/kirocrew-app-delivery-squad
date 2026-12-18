@@ -100,7 +100,7 @@ export const WIZARD_FLOW: WizardItem[] = [
       key: 'auto_build',
       title: 'Human approval',
       icon: <UserCheck size={16} />,
-      description: 'An approver replies /approve to the plan before building starts.',
+      description: 'Someone the Security setting allows replies /approve to the plan before building starts.',
       bypassLabel: 'Bypass: build without waiting for approval',
       bypassedDescription: 'Skipped. The developer starts building on its next check after it posts the plan.',
     },

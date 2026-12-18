@@ -123,8 +123,8 @@ def _load(stem):
 
 
 def test_message_matches_all_three_scripts():
-    fields = validate_line(line(issue_repo="me/tracker", interval_secs=300, developer={
-        "name": "Atlas", "approvers": "me, you", "steering": "Use pnpm.", "guardrails": "- No new deps\n\nKeep tests green"}))
+    fields = validate_line(line(issue_repo="me/tracker", interval_secs=300, access="list", allowlist="me, @you", developer={
+        "name": "Atlas", "approvers": "ignored", "steering": "Use pnpm.", "guardrails": "- No new deps\n\nKeep tests green"}))
     fields = {"id": "al-00000000", **fields}
     msg = json.loads(script_message(fields))
     assert set(msg) == {"analyst", "developer", "reviewer"}
@@ -138,7 +138,7 @@ def test_message_matches_all_three_scripts():
 
     d = dev.Cfg(json.dumps(msg["developer"]))
     assert d.issue_repo == "me/tracker" and d.code_repos == ["me/api", "me/web"] and d.max_builds == 1
-    assert d.approvers == {"me", "you"} and d.guardrails == ["No new deps", "Keep tests green"]
+    assert d.access == "list" and d.allowlist == {"me", "you"} and d.guardrails == ["No new deps", "Keep tests green"]
     plan = dev.plan_prompt(d, 7, "Add login")
     assert "gh issue view 7 --repo me/tracker" in plan and "Use pnpm." in plan and "kc-agent:stories" in plan
     assert "Closes me/tracker#7" in dev.build_prompt(d, 7)
@@ -331,6 +331,7 @@ class FakeGitHub:
     repo_settings = {"allow_squash_merge": True, "allow_merge_commit": True}
     mergeable_state = "clean"
     readable = {}  # extra read-only paths, e.g. rules or branch protection
+    admins = set()  # logins GitHub reports as admins of the issue repository
 
     def __call__(self, *args, data=None):
         if args and args[0] == "-X":
@@ -361,6 +362,9 @@ class FakeGitHub:
             n = int(path.rsplit("/", 1)[1])
             pr = next(p for p in self.prs if p["number"] == n)
             return {**pr, "mergeable_state": self.mergeable_state, "base": {"ref": "main"}}
+        if "/collaborators/" in path and path.endswith("/permission"):
+            login = path.split("/collaborators/")[1].split("/")[0]
+            return {"permission": "admin" if login in self.admins else "read"}
         if path in self.readable:
             return self.readable[path]
         if "/rules/branches/" in path or path.endswith("/protection") or "/branches/" in path:
@@ -1263,11 +1267,12 @@ def test_debug_mode_explains_every_issue_the_analyst_skips(monkeypatch, tmp_path
     with pytest.raises(Report):
         an.run(ctx)
     rows = _debug_records(tmp_path / "dbg")
-    assert rows[0]["kind"] == "config" and rows[0]["approvers"] == ["me"] and rows[0]["require_label"] is True
+    assert rows[0]["kind"] == "config" and rows[0]["allowlist"] == ["me"] and rows[0]["require_label"] is True
     why = {r["item"]: (r["action"], r["reason"]) for r in rows if r["kind"] == "decision"}
     assert why["#1"][0] == "skip" and "pull request" in why["#1"][1]
     assert why["#2"][0] == "skip" and "label filter is on" in why["#2"][1]
-    assert why["#3"][0] == "skip" and "@stranger, who is not an approver (me)" in why["#3"][1]
+    assert why["#3"][0] == "skip" and "@stranger, who is not allowed to start work" in why["#3"][1]
+    assert "owners and whitelisted users (me)" in why["#3"][1]
     assert why["#4"][0] == "skip" and "agent: pr-open" in why["#4"][1]
     assert why["#5"][0] == "act"
     assert any(r["kind"] == "session" and "issue #5" in r["prompt"] for r in rows)
@@ -1649,3 +1654,86 @@ def test_notify_job_follows_the_switch_and_survives_reloads(ctx, tmp_path):
         run(r.update_notify({"on": "yes"}))
     a = run(r.create({"line": line()}))["created"]
     assert [l["id"] for l in run(r.state())["lines"]] == [a]  # the notify job is not a squad
+
+
+# ── Security: who can get the squad to work ──────────────────────────────────
+
+
+def _access_cfg(access, allowlist=(), issue_repo="acme/tracker", admins=(), fail=False):
+    from workers import squad_common as squad
+
+    calls = []
+
+    def fake(*args, data=None):
+        calls.append(args[-1])
+        if fail:
+            raise RuntimeError("gh api x failed: HTTP 404")
+        login = args[-1].split("/collaborators/")[1].split("/")[0]
+        return {"permission": "admin" if login in admins else "write"}
+
+    cfg = squad.Cfg(json.dumps({"issue_repo": issue_repo, "access": access, "allowlist": list(allowlist)}))
+    return squad, cfg, fake, calls
+
+
+def test_owners_only_means_the_owner_or_an_org_admin(monkeypatch):
+    squad, cfg, fake, calls = _access_cfg("owners", admins={"Lead"})
+    monkeypatch.setattr(squad, "gh", fake)
+    assert squad.allowed(cfg, "acme")  # a personal repo's owner, no lookup
+    assert squad.allowed(cfg, "Lead") and squad.allowed(cfg, "lead")
+    assert not squad.allowed(cfg, "dev1") and not squad.allowed(cfg, None)
+    assert calls == ["repos/acme/tracker/collaborators/Lead/permission",
+                     "repos/acme/tracker/collaborators/dev1/permission"]  # cached per login
+    squad, cfg, fake, _ = _access_cfg("owners", fail=True)
+    monkeypatch.setattr(squad, "gh", fake)
+    assert not squad.allowed(cfg, "someone")  # GitHub would not say: not allowed
+
+
+def test_whitelist_adds_to_the_owners_and_anyone_lets_everyone_in(monkeypatch):
+    squad, cfg, fake, _ = _access_cfg("list", allowlist=["Wei"], admins={"lead"})
+    monkeypatch.setattr(squad, "gh", fake)
+    assert squad.allowed(cfg, "wei") and squad.allowed(cfg, "lead") and not squad.allowed(cfg, "stranger")
+    assert "whitelisted users (wei)" in squad.who_may(cfg)
+    squad, cfg, fake, calls = _access_cfg("anyone")
+    monkeypatch.setattr(squad, "gh", fake)
+    assert squad.allowed(cfg, "stranger") and calls == []
+
+
+def test_org_repo_issues_start_for_admins_and_anyone_mode(monkeypatch):
+    from kiro_crew.cron_script import Report, Skip
+    for access, author, starts in (("owners", "weisintheraisin", False), ("owners", "boss", True),
+                                   ("anyone", "weisintheraisin", True)):
+        fake = FakeGitHub([_issue(1, author=author)])
+        fake.admins = {"boss"}
+        an = _load("gh_analyst")
+        monkeypatch.setattr(an.squad, "gh", fake)
+        ctx = SessionCtx(json.dumps({"issue_repo": "kirohero-community/tracker", "code_repos": ["kirohero-community/tracker"],
+                                     "access": access}))
+        if starts:
+            with pytest.raises(Report):
+                an.run(ctx)
+        else:
+            with pytest.raises(Skip):
+                an.run(ctx)
+
+
+def test_squads_from_before_security_keep_their_approvers_as_a_whitelist():
+    old = {**validate_line(line()), "running": False, "created_at": "x", "updated_at": "x"}
+    old.pop("access"), old.pop("allowlist")
+    with_lists = {**old, "developer": {**old["developer"], "approvers": ["wei", "lead"]},
+                  "reviewer": {**old["reviewer"], "approvers": ["lead"]}}
+    doc = load_document({"version": 2, "lines": {"al-00000030": with_lists, "al-00000031": {**old, "name": "Other",
+                         "code_repos": ["me/other"], "issue_repo": "me/other"}}})
+    a, b = doc["lines"]["al-00000030"], doc["lines"]["al-00000031"]
+    assert a["access"] == "list" and a["allowlist"] == ["wei", "lead"] and "approvers" not in a["developer"]
+    assert b["access"] == "owners" and b["allowlist"] == []
+    msg = json.loads(script_message({"id": "al-00000030", **a}))
+    assert all(p["access"] == "list" and p["allowlist"] == ["wei", "lead"] and "approvers" not in p for p in msg.values())
+
+
+def test_security_setting_is_validated():
+    assert validate_line(line())["access"] == "owners"
+    assert validate_line(line(access="list", allowlist=["@Wei", "wei", "lead"]))["allowlist"] == ["Wei", "lead"]
+    with pytest.raises(ValidationError):
+        validate_line(line(access="everyone"))
+    with pytest.raises(ValidationError, match="not a GitHub login"):
+        validate_line(line(access="list", allowlist=["bad login!"]))

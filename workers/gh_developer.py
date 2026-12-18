@@ -4,7 +4,7 @@ A Kiro Crew script cron (no model turn), second in an assembly line after
 gh_analyst.py. Its part of the job message is JSON:
 
   {"issue_repo": "owner/tracker", "code_repos": ["owner/api", "owner/web"],
-   "name": "Atlas", "approvers": ["login"], "max_builds": 1, "agent": "",
+   "name": "Atlas", "access": "owners", "allowlist": [], "max_builds": 1, "agent": "",
    "model": "", "workspace": "/abs/path", "folder": "My line",
    "steering": "", "guardrails": ["..."]}
 
@@ -239,8 +239,8 @@ def tick_issues(ctx, cfg: Cfg, issues: list[dict], events: list[str]) -> None:
             if squad.recent(cfg, plan) and plan_is_latest:
                 events.append(f"#{n} plan posted, waiting for /approve")  # agent moved the label
             if not (human and plan and human["created_at"] > plan["created_at"]):
-                squad.decide(item, "wait", "waiting for an approver to reply /approve or give feedback "
-                             f"(approvers: {', '.join(sorted(cfg.approvers))})" if plan else
+                squad.decide(item, "wait", "waiting for someone allowed to reply /approve or give feedback "
+                             f"({squad.who_may(cfg)})" if plan else
                              "awaiting approval, but no plan comment was found", **facts)
                 continue
             if squad.first_line(human).startswith("/approve"):
