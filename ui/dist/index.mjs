@@ -686,17 +686,6 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 							className: "dsq-hint",
 							children: "Each issue moves through the squad from top to bottom. Each worker passes work on by setting the next label on the issue, as shown between the steps. All of them share one schedule and each works in its own conversation."
 						}),
-						/* @__PURE__ */ jsxs("label", {
-							className: "dsq-check dsq-label-filter",
-							children: [/* @__PURE__ */ jsx("input", {
-								type: "checkbox",
-								checked: requireLabel,
-								onChange: (e) => setRequireLabel(e.target.checked)
-							}), /* @__PURE__ */ jsxs("span", { children: [/* @__PURE__ */ jsxs("span", { children: ["Squad workers only act on issues or PRs with the label ", /* @__PURE__ */ jsx("code", { children: SQUAD_LABEL })] }), /* @__PURE__ */ jsx("span", {
-								className: "dsq-hint",
-								children: "Lets you choose which issues to automate with Delivery Squad."
-							})] })]
-						}),
 						/* @__PURE__ */ jsx("ol", {
 							className: "dsq-flow",
 							"aria-label": "Squad flow",
@@ -767,7 +756,9 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 							access,
 							onAccess: setAccess,
 							allowlist,
-							onAllowlist: setAllowlist
+							onAllowlist: setAllowlist,
+							requireLabel,
+							onRequireLabel: setRequireLabel
 						}),
 						/* @__PURE__ */ jsx("h3", { children: "What should your workers know? (Optional)" }),
 						/* @__PURE__ */ jsx("p", {
@@ -1168,7 +1159,7 @@ var ACCESS_SUMMARY = {
 	anyone: "Anyone who can raise issues",
 	list: "Owners and "
 };
-function SecurityPanel({ issueRepo, access, onAccess, allowlist, onAllowlist }) {
+function SecurityPanel({ issueRepo, access, onAccess, allowlist, onAllowlist, requireLabel, onRequireLabel }) {
 	const options = [
 		{
 			key: "owners",
@@ -1245,6 +1236,17 @@ function SecurityPanel({ issueRepo, access, onAccess, allowlist, onAllowlist }) 
 					spellCheck: false,
 					onChange: (e) => onAllowlist(e.target.value)
 				})]
+			}),
+			/* @__PURE__ */ jsxs("label", {
+				className: "dsq-check dsq-label-filter",
+				children: [/* @__PURE__ */ jsx("input", {
+					type: "checkbox",
+					checked: requireLabel,
+					onChange: (e) => onRequireLabel(e.target.checked)
+				}), /* @__PURE__ */ jsxs("span", { children: [/* @__PURE__ */ jsxs("span", { children: ["Squad workers only act on issues or PRs with the label ", /* @__PURE__ */ jsx("code", { children: SQUAD_LABEL })] }), /* @__PURE__ */ jsx("span", {
+					className: "dsq-hint",
+					children: "Lets you choose which issues to automate with Delivery Squad."
+				})] })]
 			})
 		]
 	});

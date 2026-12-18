@@ -296,13 +296,6 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
               Each issue moves through the squad from top to bottom. Each worker passes work on by setting the next label on the issue, as shown between the steps.
               All of them share one schedule and each works in its own conversation.
             </p>
-            <label className="dsq-check dsq-label-filter">
-              <input type="checkbox" checked={requireLabel} onChange={(e) => setRequireLabel(e.target.checked)} />
-              <span>
-                <span>Squad workers only act on issues or PRs with the label <code>{SQUAD_LABEL}</code></span>
-                <span className="dsq-hint">Lets you choose which issues to automate with Delivery Squad.</span>
-              </span>
-            </label>
             <ol className="dsq-flow" aria-label="Squad flow">
               {WIZARD_FLOW.map((item, i) => {
                 const p = item.meta
@@ -339,7 +332,8 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
 
         {step === 3 && (
           <section>
-            <SecurityPanel issueRepo={issueRepo} access={access} onAccess={setAccess} allowlist={allowlist} onAllowlist={setAllowlist} />
+            <SecurityPanel issueRepo={issueRepo} access={access} onAccess={setAccess} allowlist={allowlist} onAllowlist={setAllowlist}
+              requireLabel={requireLabel} onRequireLabel={setRequireLabel} />
             <h3>What should your workers know? (Optional)</h3>
             <p className="dsq-hint">
               Steering is background on your project that the code doesn't tell them. Guardrails are rules they must follow.
@@ -591,8 +585,10 @@ const ACCESS_SUMMARY: Record<Access, string> = {
   list: 'Owners and ',
 }
 
-function SecurityPanel({ issueRepo, access, onAccess, allowlist, onAllowlist }: {
+function SecurityPanel({ issueRepo, access, onAccess, allowlist, onAllowlist, requireLabel, onRequireLabel }: {
   issueRepo: string
+  requireLabel: boolean
+  onRequireLabel: (value: boolean) => void
   access: Access
   onAccess: (value: Access) => void
   allowlist: string
@@ -634,6 +630,13 @@ function SecurityPanel({ issueRepo, access, onAccess, allowlist, onAllowlist }: 
             onChange={(e) => onAllowlist(e.target.value)} />
         </label>
       )}
+      <label className="dsq-check dsq-label-filter">
+        <input type="checkbox" checked={requireLabel} onChange={(e) => onRequireLabel(e.target.checked)} />
+        <span>
+          <span>Squad workers only act on issues or PRs with the label <code>{SQUAD_LABEL}</code></span>
+          <span className="dsq-hint">Lets you choose which issues to automate with Delivery Squad.</span>
+        </span>
+      </label>
     </div>
   )
 }
