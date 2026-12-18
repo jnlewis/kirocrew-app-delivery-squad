@@ -1737,3 +1737,82 @@ def test_security_setting_is_validated():
         validate_line(line(access="everyone"))
     with pytest.raises(ValidationError, match="not a GitHub login"):
         validate_line(line(access="list", allowlist=["bad login!"]))
+
+
+# ── the issue's author owns the request ──────────────────────────────────────
+
+
+def _waiting_issue(comments, author="riley-chen"):
+    plan = _comment(1, 5, "<!-- kc-agent:plan -->\nplan with comments and reactions", author="maint", at="2026-12-16T01:00:00Z")
+    return FakeGitHub([_issue(5, ["agent: awaiting-approval"], author=author, comments=1)], {5: [plan, *comments]})
+
+
+def _dev(fake, monkeypatch):
+    dev, ctx = _persona("gh_developer", fake, monkeypatch)
+    ctx.message = json.dumps({**json.loads(ctx.message), "access": "list", "allowlist": ["riley-chen", "maint"]})
+    return dev, ctx
+
+
+def test_a_suggestion_from_someone_else_is_discussed_not_applied(monkeypatch):
+    from kiro_crew.cron_script import Report, Skip
+    ask = _comment(2, 5, "@riley-chen do we really need comments and reactions at the start?", author="maint",
+                   at="2026-12-16T02:00:00Z")
+    fake = _waiting_issue([ask])
+    dev, ctx = _dev(fake, monkeypatch)
+    with pytest.raises(Report) as rep:
+        dev.run(ctx)
+    assert "#5 suggestion from @maint, checking with @riley-chen" in rep.value.message
+    prompt = ctx.sent[-1][1]
+    assert "<!-- kc-agent:discuss -->" in prompt and "Do NOT rewrite or replace your plan" in prompt
+    assert "@riley-chen opened the issue" in prompt and "Ask @riley-chen and @maint which way to go" in prompt
+    assert "<!-- kc-agent:plan -->`, in the" not in prompt
+
+    # The worker's reply moves the issue back to awaiting approval, and it is not asked again.
+    reply = _comment(3, 5, "<!-- kc-agent:discuss -->\nmy view", author="maint", at="2026-12-16T02:05:00Z")
+    fake.comments[5].append(reply)
+    fake.issues[0]["labels"] = [{"name": "agent: planning"}]
+    fake.issues[0]["comments"] = 3
+    with pytest.raises(Report):
+        dev.run(ctx)  # planning -> awaiting-approval
+    fake.issues[0]["labels"] = [{"name": "agent: awaiting-approval"}]
+    sent = len(ctx.sent)
+    with pytest.raises(Skip):
+        dev.run(ctx)
+    assert len(ctx.sent) == sent
+
+
+def test_the_issue_authors_own_change_still_revises_the_plan(monkeypatch):
+    from kiro_crew.cron_script import Report
+    keep = _comment(4, 5, "Let's keep the emoji there, remove the comment column.", author="riley-chen",
+                    at="2026-12-16T03:00:00Z")
+    fake = _waiting_issue([keep])
+    dev, ctx = _dev(fake, monkeypatch)
+    with pytest.raises(Report) as rep:
+        dev.run(ctx)
+    assert "#5 feedback received, revising plan" in rep.value.message
+    prompt = ctx.sent[-1][1]
+    assert "@riley-chen, who opened the issue, replied" in prompt and "REVISED plan" in prompt
+
+
+def test_an_author_talking_to_someone_else_is_discussed_and_approve_still_builds(monkeypatch):
+    from kiro_crew.cron_script import Report
+    q = _comment(5, 5, "@maint what do you think about dropping comments?", author="riley-chen", at="2026-12-16T03:00:00Z")
+    fake = _waiting_issue([q])
+    dev, ctx = _dev(fake, monkeypatch)
+    with pytest.raises(Report) as rep:
+        dev.run(ctx)
+    assert "checking with @riley-chen" in rep.value.message and "is not yet a decision" in ctx.sent[-1][1]
+    reply = _comment(6, 5, "<!-- kc-agent:discuss -->\nmy view", author="maint", at="2026-12-16T03:05:00Z")
+    ok = _comment(7, 5, "/approve", author="maint", at="2026-12-16T03:10:00Z")
+    fake.comments[5] += [reply, ok]
+    fake.issues[0]["labels"] = [{"name": "agent: awaiting-approval"}]  # the reply moved it back
+    with pytest.raises(Report) as rep:
+        dev.run(ctx)
+    assert "#5 approved, building" in rep.value.message  # whoever replies /approve decides
+
+
+def test_people_mentions_ignore_the_squad_handles_and_emails():
+    from workers import squad_common as squad
+    c = {"body": "@developer thoughts? cc @Riley-Chen and @maint, mail me at a@b.co"}
+    assert squad.people_mentioned(c) == ["Riley-Chen", "maint"]
+    assert "owns the request" in squad.comment_rules(squad.Cfg(json.dumps({"issue_repo": "me/x"})))
