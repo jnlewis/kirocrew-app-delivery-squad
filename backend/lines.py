@@ -282,6 +282,15 @@ class Schedules:
         if job is not None:
             await self._require("set_enabled_async")(job.id, False)
 
+    async def run_now(self, line_id: str) -> None:
+        """Run the squad's check now. Kiro Crew counts the next scheduled check from
+        this run, so the countdown starts again at the squad's interval."""
+        job = (await asyncio.to_thread(self.by_name)).get(job_name(line_id))
+        if job is None or not _active(job):
+            raise ValidationError("start the squad before running a check")
+        if not await self._require("run_job_async")(job.id):
+            raise ValidationError("a check is already running; its result shows here when it finishes")
+
     async def sync_existing(self, line: dict[str, Any]) -> None:
         job = (await asyncio.to_thread(self.by_name)).get(job_name(line["id"]))
         if job is not None:
@@ -653,6 +662,11 @@ class LineService:
         line = await asyncio.to_thread(self.store.get, body.get("id"))
         await self.schedules.start(line)
         await asyncio.to_thread(self.store.set_running, line["id"], True)
+        return await self.state()
+
+    async def run_now(self, body: dict[str, Any]) -> dict[str, Any]:
+        line = await asyncio.to_thread(self.store.get, body.get("id"))
+        await self.schedules.run_now(line["id"])
         return await self.state()
 
     async def stop(self, body: dict[str, Any]) -> dict[str, Any]:

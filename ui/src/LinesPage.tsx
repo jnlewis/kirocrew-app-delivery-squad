@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
-import { Check, ChevronRight, CircleDot, Clock, Copy, Ellipsis, FolderGit2, Pencil, Play, Plus, RefreshCw, Square, Trash2, X } from 'lucide-react'
+import { Check, ChevronRight, CircleDot, Clock, Copy, Ellipsis, FastForward, FolderGit2, Pencil, Play, Plus, RefreshCw, Square, Trash2, X } from 'lucide-react'
 import { Badge, Btn, Card, ContentSkeleton, EmptyState, ErrorNotice, Input } from '@kirocrew/app-sdk/ui'
 import SquadIcon from './SquadIcon'
 import Wizard from './Wizard'
@@ -23,6 +23,8 @@ import {
 const POLL_MS = 15_000
 const DUE_POLL_MS = 4_000
 const TASKS_POLL_MS = 60_000
+// After Run now: how long the card says a check started, and when to re-read the results.
+const RUN_NOTE_MS = 20_000
 
 const LINE_STATUS: Record<LineStatus, { label: string; variant: 'ok' | 'warn' | 'muted' }> = {
   running: { label: 'Running', variant: 'ok' },
@@ -61,6 +63,7 @@ export default function LinesPage() {
   const [models, setModels] = useState<ModelOption[]>([])
   const [tasks, setTasks] = useState<Record<string, LineTasks>>({})
   const [tasksLoading, setTasksLoading] = useState(false)
+  const [ranAt, setRanAt] = useState<Record<string, number>>({})
 
   const apply = useCallback((next: State) => {
     setState(next)
@@ -239,6 +242,13 @@ export default function LinesPage() {
               confirmingDelete={confirmDelete === line.id}
               onStart={() => void act(`start-${line.id}`, () => squadApi.start(line.id))}
               onStop={() => void act(`stop-${line.id}`, () => squadApi.stop(line.id))}
+              ranAt={ranAt[line.id]}
+              onRunNow={() => void act(`run-${line.id}`, async () => {
+                const next = await squadApi.runNow(line.id)
+                setRanAt((cur) => ({ ...cur, [line.id]: Date.now() }))
+                window.setTimeout(() => { void refresh(); void loadTasks(true) }, RUN_NOTE_MS)
+                return next
+              })}
               onEdit={() => setView({ kind: 'edit', id: line.id })}
               onDelete={() => (confirmDelete === line.id
                 ? void act(`delete-${line.id}`, () => squadApi.remove(line.id))
@@ -252,7 +262,7 @@ export default function LinesPage() {
   )
 }
 
-function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks, onRename, confirmingDelete, onStart, onStop, onEdit, onDelete, onCancelDelete }: {
+function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks, onRename, confirmingDelete, onStart, onStop, ranAt, onRunNow, onEdit, onDelete, onCancelDelete }: {
   line: Line
   now: number
   busy: string | null
@@ -264,6 +274,8 @@ function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks
   confirmingDelete: boolean
   onStart: () => void
   onStop: () => void
+  ranAt: number | undefined
+  onRunNow: () => void
   onEdit: () => void
   onDelete: () => void
   onCancelDelete: () => void
@@ -281,6 +293,12 @@ function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks
           <Badge variant={status.variant}>{status.label}</Badge>
         </div>
         <div className="dsq-actions">
+          {anyRunning && (
+            <Btn disabled={!!busy} busy={busy === `run-${line.id}`} onClick={onRunNow}
+              title={`Check GitHub for work now. The next scheduled check is then ${line.interval_secs}s after this one.`}>
+              <FastForward size={13} /> Run now
+            </Btn>
+          )}
           {anyRunning ? (
             <Btn disabled={!!busy} busy={busy === `stop-${line.id}`} onClick={onStop}><Square size={13} /> Stop</Btn>
           ) : (
@@ -315,6 +333,9 @@ function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks
             : anyRunning && nextMs !== null
               ? <strong>{nextMs > 0 ? `in ${formatCountdown(nextMs)}` : 'running now…'}</strong>
               : <span>not scheduled</span>}
+          {anyRunning && ranAt !== undefined && Date.now() - ranAt < RUN_NOTE_MS && (
+            <span className="dsq-ok"> · check started just now</span>
+          )}
           <span className="dsq-hint"> · every {line.interval_secs}s · last check {formatTime(sched.last_run_at)}{sched.last_status ? ` (${sched.last_status})` : ''}</span>
         </dd>
         {sched.last_error && (

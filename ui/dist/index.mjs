@@ -1,6 +1,6 @@
 import { useAppApi, useLanguageGeneration } from "@kirocrew/app-sdk";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowLeft, AtSign, Bug, ChartColumn, Check, ChevronLeft, ChevronRight, CircleDot, Clock, Copy, Download, Ellipsis, FlaskConical, FolderGit2, GitMerge, Hammer, Info, ListChecks, Lock, MessageSquare, NotebookPen, Pencil, Play, Plus, RefreshCw, Rocket, RotateCw, ScrollText, Search, SearchCheck, Square, Trash2, UserCheck, Users, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, AtSign, Bug, ChartColumn, Check, ChevronLeft, ChevronRight, CircleDot, Clock, Copy, Download, Ellipsis, FastForward, FlaskConical, FolderGit2, GitMerge, Hammer, Info, ListChecks, Lock, MessageSquare, NotebookPen, Pencil, Play, Plus, RefreshCw, Rocket, RotateCw, ScrollText, Search, SearchCheck, Square, Trash2, UserCheck, Users, X } from "lucide-react";
 import { Badge, Btn, Card, ContentSkeleton, EmptyState, ErrorNotice, Input } from "@kirocrew/app-sdk/ui";
 import { Fragment as Fragment$1, jsx, jsxs } from "react/jsx-runtime";
 // src/api.ts
@@ -60,7 +60,8 @@ var squadApi = {
 	}),
 	remove: (id) => post("delete", { id }),
 	start: (id) => post("start", { id }),
-	stop: (id) => post("stop", { id })
+	stop: (id) => post("stop", { id }),
+	runNow: (id) => post("run_now", { id })
 };
 // src/SquadIcon.tsx
 /** The Delivery Squad logo (same drawing as assets/icon.svg). */
@@ -2404,6 +2405,7 @@ var css = `
 var POLL_MS = 15e3;
 var DUE_POLL_MS = 4e3;
 var TASKS_POLL_MS = 6e4;
+var RUN_NOTE_MS = 2e4;
 var LINE_STATUS = {
 	running: {
 		label: "Running",
@@ -2448,6 +2450,7 @@ function LinesPage() {
 	const [models, setModels] = useState([]);
 	const [tasks, setTasks] = useState({});
 	const [tasksLoading, setTasksLoading] = useState(false);
+	const [ranAt, setRanAt] = useState({});
 	const apply = useCallback((next) => {
 		setState(next);
 		setSkew(new Date(next.server_time).getTime() - Date.now());
@@ -2633,6 +2636,19 @@ function LinesPage() {
 					confirmingDelete: confirmDelete === line.id,
 					onStart: () => void act(`start-${line.id}`, () => squadApi.start(line.id)),
 					onStop: () => void act(`stop-${line.id}`, () => squadApi.stop(line.id)),
+					ranAt: ranAt[line.id],
+					onRunNow: () => void act(`run-${line.id}`, async () => {
+						const next = await squadApi.runNow(line.id);
+						setRanAt((cur) => ({
+							...cur,
+							[line.id]: Date.now()
+						}));
+						window.setTimeout(() => {
+							refresh();
+							loadTasks(true);
+						}, RUN_NOTE_MS);
+						return next;
+					}),
 					onEdit: () => setView({
 						kind: "edit",
 						id: line.id
@@ -2644,7 +2660,7 @@ function LinesPage() {
 		]
 	});
 }
-function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks, onRename, confirmingDelete, onStart, onStop, onEdit, onDelete, onCancelDelete }) {
+function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks, onRename, confirmingDelete, onStart, onStop, ranAt, onRunNow, onEdit, onDelete, onCancelDelete }) {
 	const status = LINE_STATUS[line.status];
 	const anyRunning = line.status === "running";
 	const sched = line.schedule;
@@ -2668,6 +2684,13 @@ function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks
 				}), /* @__PURE__ */ jsxs("div", {
 					className: "dsq-actions",
 					children: [
+						anyRunning && /* @__PURE__ */ jsxs(Btn, {
+							disabled: !!busy,
+							busy: busy === `run-${line.id}`,
+							onClick: onRunNow,
+							title: `Check GitHub for work now. The next scheduled check is then ${line.interval_secs}s after this one.`,
+							children: [/* @__PURE__ */ jsx(FastForward, { size: 13 }), " Run now"]
+						}),
 						anyRunning ? /* @__PURE__ */ jsxs(Btn, {
 							disabled: !!busy,
 							busy: busy === `stop-${line.id}`,
@@ -2721,19 +2744,26 @@ function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks
 					/* @__PURE__ */ jsxs("dt", { children: [/* @__PURE__ */ jsx(Clock, { size: 13 }), " Next check"] }),
 					/* @__PURE__ */ jsxs("dd", {
 						className: "dsq-next",
-						children: [sched.status === "auto_paused" ? /* @__PURE__ */ jsx("span", {
-							className: "dsq-warn",
-							children: "auto-paused after repeated failures"
-						}) : anyRunning && nextMs !== null ? /* @__PURE__ */ jsx("strong", { children: nextMs > 0 ? `in ${formatCountdown(nextMs)}` : "running now…" }) : /* @__PURE__ */ jsx("span", { children: "not scheduled" }), /* @__PURE__ */ jsxs("span", {
-							className: "dsq-hint",
-							children: [
-								" · every ",
-								line.interval_secs,
-								"s · last check ",
-								formatTime(sched.last_run_at),
-								sched.last_status ? ` (${sched.last_status})` : ""
-							]
-						})]
+						children: [
+							sched.status === "auto_paused" ? /* @__PURE__ */ jsx("span", {
+								className: "dsq-warn",
+								children: "auto-paused after repeated failures"
+							}) : anyRunning && nextMs !== null ? /* @__PURE__ */ jsx("strong", { children: nextMs > 0 ? `in ${formatCountdown(nextMs)}` : "running now…" }) : /* @__PURE__ */ jsx("span", { children: "not scheduled" }),
+							anyRunning && ranAt !== void 0 && Date.now() - ranAt < RUN_NOTE_MS && /* @__PURE__ */ jsx("span", {
+								className: "dsq-ok",
+								children: " · check started just now"
+							}),
+							/* @__PURE__ */ jsxs("span", {
+								className: "dsq-hint",
+								children: [
+									" · every ",
+									line.interval_secs,
+									"s · last check ",
+									formatTime(sched.last_run_at),
+									sched.last_status ? ` (${sched.last_status})` : ""
+								]
+							})
+						]
 					}),
 					sched.last_error && /* @__PURE__ */ jsxs(Fragment$1, { children: [/* @__PURE__ */ jsx("dt", {}), /* @__PURE__ */ jsxs("dd", {
 						className: "dsq-err-line",

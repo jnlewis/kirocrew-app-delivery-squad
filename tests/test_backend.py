@@ -2,6 +2,7 @@ import asyncio
 import json
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -63,6 +64,17 @@ class Cron:
 
     async def remove_job_async(self, job_id):
         self.jobs = [j for j in self.jobs if j.id != job_id]
+        return True
+
+    busy = False
+
+    async def run_job_async(self, job_id):
+        job = next(j for j in self.jobs if j.id == job_id)
+        if self.busy:
+            return False
+        # Kiro Crew stamps last_run_ts on a manual run, which restarts an every-N schedule.
+        job.last_run_ts = time.time()
+        job.runs = getattr(job, "runs", 0) + 1
         return True
 
 
@@ -1511,3 +1523,32 @@ def test_squads_saved_before_squad_wide_steering_load_with_none():
     assert loaded["steering"] == "" and loaded["guardrails"] == []
     with pytest.raises(ValidationError):
         validate_line(line(steering="x" * 5000))
+
+
+# ── run now ──────────────────────────────────────────────────────────────────
+
+
+def test_run_now_runs_a_started_squad_and_restarts_its_countdown(ctx):
+    r = LineService(ctx)
+    a = run(r.create({"line": line(interval_secs=120)}))["created"]
+    with pytest.raises(ValidationError, match="start the squad"):
+        run(r.run_now({"id": a}))
+    run(r.start({"id": a}))
+    job = ctx.cron.jobs[0]
+    job.last_run_ts = time.time() - 100  # next check due in about 20s
+    sched = run(r.run_now({"id": a}))["lines"][0]["schedule"]
+    assert job.runs == 1
+    left = datetime.fromisoformat(sched["next_run_at"].replace("Z", "+00:00")).timestamp() - time.time()
+    assert 110 < left <= 120
+    ctx.cron.busy = True
+    with pytest.raises(ValidationError, match="already running"):
+        run(r.run_now({"id": a}))
+    run(r.stop({"id": a}))
+    with pytest.raises(ValidationError, match="start the squad"):
+        run(r.run_now({"id": a}))
+
+
+def test_run_now_route_is_registered():
+    from backend.hooks import register_routes
+
+    assert "/run_now" in {r.path for r in register_routes(SimpleNamespace())}

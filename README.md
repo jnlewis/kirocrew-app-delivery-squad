@@ -44,7 +44,8 @@ and merging the pull request. Either one can be handed to the squad instead.
 - **Steer it.** Give each member background on your project and guardrails it must
   follow.
 - **See it working.** Each squad shows its members, their active tasks and a
-  countdown to the next check. Start and stop a squad with one click.
+  countdown to the next check. Start and stop a squad with one click, or press **Run now**
+  to check right away (the countdown then starts again).
 - **Troubleshoot it.** **More > Logs** lists every check from the last 14 days with
   the GitHub calls each member made, what came back and how each part ended. Turn on
   **Debug mode** there to also record each `gh` command with its full response and why

@@ -311,4 +311,5 @@ export const squadApi = {
   remove: (id: string) => post<State>('delete', { id }),
   start: (id: string) => post<State>('start', { id }),
   stop: (id: string) => post<State>('stop', { id }),
+  runNow: (id: string) => post<State>('run_now', { id }),
 }
