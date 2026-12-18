@@ -1496,10 +1496,7 @@ function AboutPage() {
 						checked: info.notify,
 						disabled: savingNotify,
 						onChange: (e) => void toggleNotify(e.target.checked)
-					}), /* @__PURE__ */ jsxs("span", { children: [/* @__PURE__ */ jsx("span", { children: "Notify me about new versions" }), /* @__PURE__ */ jsx("span", {
-						className: "dsq-hint",
-						children: "One note in the Kiro Crew bell for each new version. The squads page also shows an Update available badge either way."
-					})] })]
+					}), /* @__PURE__ */ jsx("span", { children: "Notify me about new versions" })]
 				}),
 				update && update.state !== "idle" && update.log && /* @__PURE__ */ jsxs("details", {
 					className: "dsq-update-log",

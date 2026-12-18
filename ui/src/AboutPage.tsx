@@ -182,10 +182,7 @@ export default function AboutPage() {
           <label className="dsq-notify-toggle">
             <input type="checkbox" checked={info.notify} disabled={savingNotify}
               onChange={(e) => void toggleNotify(e.target.checked)} />
-            <span>
-              <span>Notify me about new versions</span>
-              <span className="dsq-hint">One note in the Kiro Crew bell for each new version. The squads page also shows an Update available badge either way.</span>
-            </span>
+            <span>Notify me about new versions</span>
           </label>
         )}
         {update && update.state !== 'idle' && update.log && (
