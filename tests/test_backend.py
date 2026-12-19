@@ -2586,3 +2586,14 @@ def test_the_tpm_collects_learnings_and_proposes_one_knowledge_pr(monkeypatch, t
         tpm.run(ctx)
     data = json.loads((tmp_path / ".delivery-squad" / "learnings.json").read_text())
     assert [x["text"] for x in data["pending"]] == ["Staging is dev.example.com"]
+
+
+def test_every_release_gets_short_release_notes():
+    rel = _load("gh_release")
+    r = rel.Cfg(json.dumps({"issue_repo": "me/tracker", "code_repos": ["me/api"]}))
+    text = rel.release_prompt(r, 9, [{"repo": "me/api", "sha": "abc123"}], PIPE)
+    assert "Write the release notes" in text and "LATEST user stories" in text
+    assert "What's new" in text and "gets ONE line instead" in text
+    assert "gh release create" in text and "delivery-squad/release-notes-9" in text and "Never push to the default branch" in text
+    assert "release notes, and links" in text
+    assert '"changelog"' in rel.discovery_prompt(r, "me/api")

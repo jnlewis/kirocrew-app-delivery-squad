@@ -37,7 +37,7 @@ You stay in charge of the two steps that matter: approving a plan (reply `/appro
 and merging the pull request. Either one can be handed to the squad instead.
 4. **Release Manager** owns pipelines and delivery. It learns how each repository deploys,
    follows every merge to staging and posts the link, and releases to production when you reply
-   `/release` (or on its own, if you bypass that step). Feedback in staging goes to the analyst,
+   `/release` (or on its own, if you bypass that step), with short release notes. Feedback in staging goes to the analyst,
    and fixes come back as follow-up PRs on the same issue.
 
 The **Technical Product Manager** oversees the squad: for now it raises every ticket, avoids

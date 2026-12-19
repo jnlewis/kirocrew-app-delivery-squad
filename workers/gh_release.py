@@ -104,6 +104,7 @@ def discovery_prompt(cfg: Cfg, repo: str) -> str:
      "production": {{"how": "workflow_dispatch" | "tag" | "release" | "approval" | "manual" | null,
                     "workflow": "<file name or null>", "environment": "<environment or null>",
                     "url": "<production URL or null>", "steps": "<one or two sentences: exactly how to release>"}},
+     "changelog": "<path of a changelog file the repository keeps, such as CHANGELOG.md, or null>",
      "notes": "<anything else the squad should know>"}}
    "has_pipeline" is false when nothing deploys automatically.
 4. Record what you found as a learning for the squad (see the rules below), in the "release" section.
@@ -149,11 +150,22 @@ What was merged, and how each repository releases (from what you learned about i
 2. Watch it until it finishes (`gh run watch <run id> --repo <repo>`) and check the production URL if there is one.
 3. If production is released by a person outside GitHub ("manual"), do nothing yourself: post the exact steps
    for them and treat it as not released.
-4. Post ONE comment on issue #{n} (`gh issue comment {n} --repo {cfg.issue_repo} --body-file <file>`):
-   - released everywhere: first line exactly `{RELEASED_MARK}`, then where it is live (links) and the runs;
+4. Write the release notes, in plain language for the people who use the app:
+   - from the issue's LATEST user stories (what changed for users) and the merged PRs and commits above
+     (fixes, and anything an operator must know, such as config or migrations);
+   - short: a title, then "What's new", "Fixes" and "Notes for operators" as needed, one line per point;
+   - a technical ticket with nothing users see (the technical product manager's tickets, CI or pipeline work)
+     gets ONE line instead;
+   - where they go: if the repository releases with tags or GitHub releases, put them in that GitHub release
+     (`gh release create <tag> --repo <repo> --notes-file <file>`, or `gh release edit` if the pipeline made
+     it). If its "changelog" is set, also open ONE pull request adding the entry at the top of that file (branch
+     `delivery-squad/release-notes-{n}`); a person merges it. Never push to the default branch.
+5. Post ONE comment on issue #{n} (`gh issue comment {n} --repo {cfg.issue_repo} --body-file <file>`):
+   - released everywhere: first line exactly `{RELEASED_MARK}`, then where it is live (links), the runs, the
+     release notes, and links to the GitHub release or changelog PR if you made them;
    - anything failed, or it needs a person: first line exactly `{RELEASE_FAILED_MARK}`, then what happened, the
      run link and what is needed. A broken pipeline also goes to the technical product manager as a ticket request.
-5. Never change code, force-push or edit workflows.
+6. Never change code, force-push or edit workflows.
 
 Rules:
 {squad.comment_rules(cfg)}"""
