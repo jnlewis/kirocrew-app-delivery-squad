@@ -62,6 +62,10 @@ class Cfg(squad.Cfg):
 
 
 def verdict_event(tag: str, p: int, rnd: int, state: str) -> str:
+    if rnd == 0:
+        return {squad.P_OK: f"{tag}PR #{p} conflict resolution checked, approved again",
+                squad.P_CHANGES: f"{tag}PR #{p} conflict resolution needs changes"}.get(
+                    state, f"{tag}PR #{p} conflict resolution: needs human")
     if state == squad.P_OK:
         return f"{tag}PR #{p} approved by reviewer (round {rnd}), ready to merge"
     if state == squad.P_CHANGES:
@@ -130,6 +134,35 @@ write this code, and your job is to find real problems, not to be agreeable.
 9. Immediately after the summary comment posts, set the PR status to match your verdict:
    - `approve`: {squad.relabel(repo, "pr", pr, squad.P_UNDER, squad.P_OK)}
    - `changes`: {squad.relabel(repo, "pr", pr, squad.P_UNDER, squad.P_HUMAN if last else squad.P_CHANGES)}
+   - `human`: {squad.relabel(repo, "pr", pr, squad.P_UNDER, squad.P_HUMAN)}
+
+Rules:
+{squad.comment_rules(cfg)}
+- Do not edit the PR's code, push, merge, or approve via GitHub.
+{squad.owner_guidance(cfg.steering, cfg.guardrails, enforce=True)}"""
+
+
+def merge_check_prompt(cfg: Cfg, repo: str, n: int, pr: int, base: str) -> str:
+    clone = cfg.clones[repo]
+    wt = f"{cfg.worktrees[repo]}/review-pr-{pr}"
+    ref = f"refs/squad/pr-{pr}"
+    return f"""[squad-reviewer] The developer resolved merge conflicts between PR #{pr} in {repo} (issue
+{cfg.issue_repo}#{n}) and `{base}`: the latest PR comment whose first line is `{squad.CONFLICT_FIX_MARK}`.
+You already reviewed this PR. Check ONLY the conflict resolution; this check does not count as a review round.
+
+1. Read that comment, then check the code out: clone `{clone}` if missing (`gh repo clone {repo} {clone}`),
+   `git -C {clone} fetch origin +pull/{pr}/head:{ref}` and either `git -C {clone} worktree add --detach {wt} {ref}`
+   or, if `{wt}` exists, `git -C {wt} checkout --detach {ref}`. Never commit or push from it.
+2. Look at how each conflicted file was resolved: `git -C {wt} show --remerge-diff <merge commit>` (or
+   `git -C {wt} show <merge commit>`). Check that nothing the PR changed and nothing new on `{base}` was lost or
+   broken, and that the result still meets the agreed scope you approved. Run the project's build/lint/tests.
+3. Post ONE summary comment (`gh pr comment {pr} --repo {repo} --body-file <file>`) whose first line is exactly
+   `<!-- kc-agent:review round=0 verdict=VERDICT -->`, VERDICT being `approve` (the resolution is right and the
+   checks pass), `changes` (the developer can fix what the resolution broke) or `human`. Then one or two plain
+   sentences on what you checked, and one line on what you ran and whether it passed.
+4. Immediately after the comment posts, set the PR status to match:
+   - `approve`: {squad.relabel(repo, "pr", pr, squad.P_UNDER, squad.P_OK)}
+   - `changes`: {squad.relabel(repo, "pr", pr, squad.P_UNDER, squad.P_CHANGES)}
    - `human`: {squad.relabel(repo, "pr", pr, squad.P_UNDER, squad.P_HUMAN)}
 
 Rules:
@@ -251,7 +284,8 @@ def merge_pr(cfg: Cfg, repo: str, pr: dict, labels: set[str], tag: str, events: 
     return "merged"
 
 
-def _review_step(cfg: Cfg, state: str, review: dict | None, reply: dict | None) -> tuple[str, str]:
+def _review_step(cfg: Cfg, state: str, review: dict | None, reply: dict | None,
+                 started: dict | None = None) -> tuple[str, str]:
     """Debug mode: what the reviewer will do with a PR in *state*, and why."""
     if state == squad.P_NEEDS:
         return "act", "queued for review: starting a review round"
@@ -259,7 +293,8 @@ def _review_step(cfg: Cfg, state: str, review: dict | None, reply: dict | None) 
         return ("act", "approved and auto-merge is on: merging") if cfg.auto_merge else \
             ("wait", "approved: waiting for a human to merge (auto-merge is off)")
     if state == squad.P_UNDER:
-        if review and (reply is None or review["created_at"] > reply["created_at"]):
+        if (review and (reply is None or review["created_at"] > reply["created_at"])
+                and (started is None or review["created_at"] > started["created_at"])):
             return "act", "review verdict posted: applying it"
         return "wait", "review in progress: no verdict comment newer than the developer's last reply"
     if state == squad.P_HUMAN:
@@ -301,10 +336,27 @@ def tick_repo(ctx, cfg: Cfg, repo: str, events: list[str]) -> None:
         reviews = [c for c in cs if VERDICT_RE.search(squad.body(c))]
         review = squad.latest(reviews, lambda c: True)
         reply = squad.latest(cs, lambda c: squad.BUILDER_RE.search(squad.body(c)))
+        started = squad.latest(cs, lambda c: squad.body(c).startswith("<!-- kc-agent:reviewing -->"))
+        # A change a person asked for that fits the ticket starts the rounds again; a check of a
+        # conflict resolution (round=0) never counts.
+        reset = squad.latest(cs, lambda c: squad.SCOPE_FIT_MARK in squad.body(c))
+        counted = [r for r in reviews if int(VERDICT_RE.search(squad.body(r)).group(1)) >= 1
+                   and (reset is None or r["created_at"] > reset["created_at"])]
+        conflict = squad.latest(cs, lambda c: squad.CONFLICT_FIX_MARK in squad.body(c))
+        later = lambda c: c is None or conflict["created_at"] > c["created_at"]  # noqa: E731
 
-        squad.decide(item, *_review_step(cfg, state, review, reply), **facts)
-        if state == squad.P_NEEDS:
-            rnd = len(reviews) + 1
+        squad.decide(item, *_review_step(cfg, state, review, reply, started), **facts)
+        if state == squad.P_NEEDS and conflict and later(review) and later(reply):
+            base = (pr.get("base") or {}).get("ref") or "main"
+            squad.set_label(cfg, repo, p, labels, squad.P_UNDER, squad.PR_STATES)
+            squad.post_comment(repo, p, "reviewing", cfg.persona,
+                               f"I'm checking how the conflicts with `{base}` were resolved now. "
+                               "This doesn't count as a review round.")
+            squad.send(ctx, cfg, session_for(repo, p), merge_check_prompt(cfg, repo, n, p, base))
+            events.append(f"{tag}PR #{p} checking the conflict resolution")
+
+        elif state == squad.P_NEEDS:
+            rnd = len(counted) + 1
             if rnd > cfg.max_rounds:
                 squad.set_label(cfg, repo, p, labels, squad.P_HUMAN, squad.PR_STATES)
                 events.append(f"{tag}PR #{p} needs human: review rounds used up")
@@ -324,7 +376,8 @@ def tick_repo(ctx, cfg: Cfg, repo: str, events: list[str]) -> None:
             rnd_s, _verdict = VERDICT_RE.search(squad.body(review)).groups()
             events.append(verdict_event(tag, p, int(rnd_s), state))
 
-        elif state == squad.P_UNDER and review and (reply is None or review["created_at"] > reply["created_at"]):
+        elif (state == squad.P_UNDER and review and (reply is None or review["created_at"] > reply["created_at"])
+              and (started is None or review["created_at"] > started["created_at"])):
             rnd_s, verdict = VERDICT_RE.search(squad.body(review)).groups()
             rnd = int(rnd_s)
             if verdict == "approve":

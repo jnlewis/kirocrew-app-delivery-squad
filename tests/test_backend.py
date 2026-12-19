@@ -337,6 +337,7 @@ class FakeGitHub:
     merge_error = None
     repo_settings = {"allow_squash_merge": True, "allow_merge_commit": True}
     mergeable_state = "clean"
+    base_sha = "base0"
     readable = {}  # extra read-only paths, e.g. rules or branch protection
     admins = set()  # logins GitHub reports as admins of the issue repository
     checks = {}  # ref (branch or head SHA) -> failing check names, or a list of check-run dicts
@@ -380,7 +381,7 @@ class FakeGitHub:
         if "/pulls/" in path and path.rsplit("/", 1)[1].isdigit():
             n = int(path.rsplit("/", 1)[1])
             pr = next(p for p in self.prs if p["number"] == n)
-            return {**pr, "mergeable_state": self.mergeable_state, "base": {"ref": "main"}}
+            return {**pr, "mergeable_state": self.mergeable_state, "base": {"ref": "main", "sha": self.base_sha}}
         if "/collaborators/" in path and path.endswith("/permission"):
             login = path.split("/collaborators/")[1].split("/")[0]
             return {"permission": "admin" if login in self.admins else "read"}
@@ -2239,3 +2240,101 @@ def test_a_tpm_ticket_belongs_to_the_person_it_was_raised_for():
     an = _load("gh_analyst")
     a = an.Cfg(json.dumps({"issue_repo": "me/tracker"}))
     assert "raised this issue for @riley-chen" in an.analysis_prompt(a, 5, "x", "riley-chen")
+
+
+# ── merge conflicts and review rounds ────────────────────────────────────────
+
+
+def test_a_pr_that_conflicts_with_main_is_resolved_by_the_developer(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Report, Skip
+    dev, ctx, fake = _ci_dev(monkeypatch, tmp_path, [_squad_pr(30, 26, "h30"), _squad_pr(31, 27, "h31", "agent: under-review")])
+    fake.mergeable_state = "dirty"
+    with pytest.raises(Report) as rep:
+        dev.run(ctx)
+    assert "me/api PR #30 has conflicts with main, resolving them" in rep.value.message and "#31" not in rep.value.message
+    assert ("POST", "repos/me/api/issues/30/labels", {"labels": ["agent: addressing-review"]}) in fake.writes
+    slot, prompt = ctx.sent[-1]
+    assert slot == "tracker-issue-26" and "merge origin/main" in prompt and "<!-- kc-agent:conflict-fix -->" in prompt
+    assert "does not use up a" in prompt
+    with pytest.raises(Skip):
+        dev.run(ctx)  # same head and main: not asked again
+    for k in range(2):
+        fake.base_sha = f"base{k + 1}"  # another merge to main conflicts again
+        with pytest.raises(Report):
+            dev.run(ctx)
+    fake.base_sha = "base9"
+    with pytest.raises(Report) as rep:
+        dev.run(ctx)
+    assert "keeps conflicting with main, needs human" in rep.value.message
+
+
+def test_a_pr_behind_main_is_updated_cleanly_and_unknown_waits(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Report, Skip
+    dev, ctx, fake = _ci_dev(monkeypatch, tmp_path, [_squad_pr(30, 26, "h30")])
+    fake.mergeable_state = "unknown"
+    with pytest.raises(Skip):
+        dev.run(ctx)
+    fake.mergeable_state = "behind"
+    with pytest.raises(Report) as rep:
+        dev.run(ctx)
+    assert "me/api PR #30 brought up to date with main" in rep.value.message
+    assert ("PUT", "repos/me/api/pulls/30/update-branch", {}) in fake.writes
+    assert not any(w[1] == "repos/me/api/issues/30/labels" for w in fake.writes) and ctx.sent == []
+
+
+def _rev_comments(*rows):
+    return [_comment(i + 1, 31, body, at=f"2026-12-16T{i:02d}:00:00Z") for i, body in enumerate(rows)]
+
+
+def test_the_reviewer_checks_a_conflict_resolution_without_using_a_round(monkeypatch):
+    from kiro_crew.cron_script import Report
+    rounds = [f"<!-- kc-agent:review round={r} verdict={'changes' if r < 3 else 'approve'} -->\nr{r}" for r in (1, 2, 3)]
+    cs = _rev_comments(rounds[0], "<!-- kc-agent:builder round=1 -->\nfix", rounds[1],
+                       "<!-- kc-agent:builder round=2 -->\nfix", rounds[2], "<!-- kc-agent:conflict-fix -->\nmerged main")
+    fake = FakeGitHub([], {31: cs}, prs=[_squad_pr(31, 27, "h31", "agent: needs-review")])
+    rev, ctx = _persona("gh_reviewer", fake, monkeypatch)
+    with pytest.raises(Report) as rep:
+        rev.run(ctx)
+    assert "PR #31 checking the conflict resolution" in rep.value.message and "needs human" not in rep.value.message
+    prompt = ctx.sent[-1][1]
+    assert "Check ONLY the conflict resolution" in prompt and "review round=0 verdict=VERDICT" in prompt
+    note = next(w[2]["body"] for w in fake.writes if w[1] == "repos/me/api/issues/31/comments")
+    assert "doesn't count as a review round" in note
+
+    # Its verdict is applied once it is newer than the "checking" note.
+    fake.prs[0]["labels"] = [{"name": "agent: under-review"}]
+    fake.comments[31] = cs + _rev_comments(*[""] * 6, "<!-- kc-agent:reviewing -->\nchecking",
+                                           "<!-- kc-agent:review round=0 verdict=approve -->\nok")[6:]
+    with pytest.raises(Report) as rep:
+        rev.run(ctx)
+    assert "conflict resolution checked, approved again" in rep.value.message
+
+
+def test_a_stale_verdict_is_not_applied_to_a_new_review(monkeypatch):
+    from kiro_crew.cron_script import Skip
+    cs = _rev_comments("<!-- kc-agent:review round=1 verdict=approve -->\nold", "<!-- kc-agent:conflict-fix -->\nmerged",
+                       "<!-- kc-agent:reviewing -->\nchecking")
+    fake = FakeGitHub([], {31: cs}, prs=[_squad_pr(31, 27, "h31", "agent: under-review")])
+    rev, ctx = _persona("gh_reviewer", fake, monkeypatch)
+    with pytest.raises(Skip):
+        rev.run(ctx)
+    assert not any(w[1].endswith("/labels") and w[0] == "POST" and "approved" in str(w[2]) for w in fake.writes)
+
+
+def test_an_in_scope_change_starts_the_review_rounds_again(monkeypatch):
+    from kiro_crew.cron_script import Report
+    rounds = [f"<!-- kc-agent:review round={r} verdict={'changes' if r < 3 else 'approve'} -->\nr{r}" for r in (1, 2, 3)]
+    cs = _rev_comments(rounds[0], "<!-- kc-agent:builder round=1 -->\nx", rounds[1], "<!-- kc-agent:builder round=2 -->\nx",
+                       rounds[2], "<!-- kc-agent:scope-fit -->\nfits", "<!-- kc-agent:builder round=3 -->\nchanged")
+    fake = FakeGitHub([], {31: cs}, prs=[_squad_pr(31, 27, "h31", "agent: needs-review")])
+    rev, ctx = _persona("gh_reviewer", fake, monkeypatch)
+    with pytest.raises(Report) as rep:
+        rev.run(ctx)
+    assert "PR #31 review round 1 started" in rep.value.message
+    assert "Review round 1 of 3" in ctx.sent[-1][1]
+    # Without the in-scope change, a fourth review would have gone to a human.
+    fake.comments[31] = [c for c in cs if "scope-fit" not in c["body"]]
+    fake.writes.clear()
+    with pytest.raises(Report) as rep:
+        rev.run(ctx)
+    assert "review rounds used up" in rep.value.message

@@ -233,18 +233,19 @@ most likely this PR's own problem.
 {common(cfg)}"""
 
 
-def conflict_prompt(cfg: Cfg, repo: str, n: int, pr: int, base: str, fixed_by: str) -> str:
+def conflict_prompt(cfg: Cfg, repo: str, n: int, pr: int, base: str, why: str) -> str:
     wt = f"{cfg.worktrees[repo]}/issue-{n}"
-    return f"""[squad-developer] {fixed_by} fixed the CI failure on `{base}`. Bringing your PR #{pr} in {repo}
-(issue {cfg.issue_repo}#{n}) up to date with `{base}` hit merge conflicts.
+    return f"""[squad-developer] {why} Your PR #{pr} in {repo} (issue {cfg.issue_repo}#{n}) now has merge
+conflicts with `{base}`.
 
 1. In `{wt}` (if missing: `git -C {cfg.clones[repo]} worktree add {wt} agent/issue-{n}`):
    `git -C {wt} fetch origin` and `git -C {wt} merge origin/{base}`.
 2. Resolve every conflict so the PR keeps its own change AND what `{base}` now has. Re-run the
    project's checks, commit the merge and `git -C {wt} push`. Never force-push or rebase.
-3. Post ONE PR comment whose first line is `<!-- kc-agent:ci-update -->`: that you brought it up to
-   date with `{base}`, which files had conflicts and how you resolved them, and what you ran.
-   Say the reviewer will look at it again, since resolving the conflicts changed the PR's code.
+3. Post ONE PR comment whose first line is `{squad.CONFLICT_FIX_MARK}`: that you brought it up to
+   date with `{base}`, which files had conflicts and how you resolved them, the merge commit's short
+   SHA, and what you ran. Say the reviewer will check the resolution; that check does not use up a
+   review round.
 4. Immediately after that comment posts, run {squad.relabel(repo, "pr", pr, squad.P_ADDR, squad.P_NEEDS)}.
 {common(cfg)}"""
 
@@ -333,6 +334,7 @@ def update_pr(ctx, cfg: Cfg, repo: str, pr: dict, base: str, why: str, conflict_
         if "conflict" in text:
             squad.set_label(cfg, repo, p, squad.labels_of(pr), squad.P_ADDR, squad.PR_STATES)
             squad.send(ctx, cfg, session_for(cfg, int(m.group(1))), conflict_prompt(cfg, repo, int(m.group(1)), p, base, conflict_by))
+            cfg.__dict__.setdefault("handled_prs", set()).add((repo, p))
             squad.decide(item, "act", f"{why}; bringing the PR up to date hit conflicts: resolving them")
             events.append(f"{item} has conflicts with {base}, resolving them")
             return "conflict"
@@ -357,12 +359,14 @@ def _revisit(ctx, cfg: Cfg, entry: dict, events: list[str]) -> None:
         pr = open_prs.get(p)
         if not pr or not squad.BRANCH_RE.match((pr.get("head") or {}).get("ref", "")):
             continue
-        if update_pr(ctx, cfg, repo, pr, base, f"{fixed_by} fixed the CI failure", fixed_by, events) == "updated":
+        if update_pr(ctx, cfg, repo, pr, base, f"{fixed_by} fixed the CI failure",
+                     f"{fixed_by} fixed the CI failure on `{base}`.", events) == "updated":
             events.append(f"{repo} PR #{p} updated from {base} after {fixed_by}")
 
 
 def tick_ci(ctx, cfg: Cfg, events: list[str]) -> list[dict]:
     """Watch CI; returns the shared failures still waiting for a fix (they pause new builds)."""
+    cfg.__dict__.setdefault("handled_prs", set())
     state = load_ci_state(cfg)
     tickets = _tpm_tickets(cfg)
     try:
@@ -385,7 +389,7 @@ def tick_ci(ctx, cfg: Cfg, events: list[str]) -> list[dict]:
                     # The default branch passes what fails here: the fix may already be there.
                     rec["updated_sha"] = sha
                     result = update_pr(ctx, cfg, repo, pr, base, f"`{base}` passes “{', '.join(fixed_on_base)}”, which fails here",
-                                       f"A change on `{base}`", events)
+                                       f"`{base}` passes “{', '.join(fixed_on_base)}”, which fails on this PR.", events)
                     if result in ("updated", "conflict"):
                         if result == "updated":
                             events.append(f"{repo} PR #{pr['number']} updated from {base}, where CI passes")
@@ -447,6 +451,7 @@ def tick_ci(ctx, cfg: Cfg, events: list[str]) -> list[dict]:
                     events.append(f"{item} CI still failing after {CI_FIX_ATTEMPTS} fixes, needs human")
                     continue
                 rec.update(sha=sha, attempts=rec["attempts"] + 1)
+                cfg.__dict__.setdefault("handled_prs", set()).add((repo, p))
                 squad.set_label(cfg, repo, p, labels, squad.P_ADDR, squad.PR_STATES)
                 squad.send(ctx, cfg, session_for(cfg, int(m.group(1))), ci_fix_prompt(cfg, repo, int(m.group(1)), p, own, sha))
                 squad.decide(item, "act", f"CI fails only on this PR ({', '.join(own)}): fixing it")
@@ -471,6 +476,67 @@ def tick_ci(ctx, cfg: Cfg, events: list[str]) -> list[dict]:
             else:
                 blocked.append(entry)
         return blocked
+    finally:
+        save_ci_state(cfg, state)
+
+
+# ── merge conflicts ──────────────────────────────────────────────────────────
+#
+# Merging one PR can leave another in conflict with the default branch, and GitHub usually
+# runs no CI on a conflicted PR, so this is watched on its own: for each squad PR waiting for
+# review or approved, GitHub's merge state is read each tick.
+#   dirty:   conflicts. The developer merges the default branch in and resolves them; the PR
+#            goes back to the reviewer, which checks only the resolution (not a review round).
+#   behind:  branch protection wants it up to date and it is not; it is updated cleanly and
+#            keeps its approval.
+#   unknown: GitHub is still working it out; asked again next tick.
+# Each PR is handled once per pair of head and default-branch commits, at most
+# CONFLICT_ATTEMPTS times, then handed to a person.
+
+CONFLICT_ATTEMPTS = 3
+
+
+def tick_conflicts(ctx, cfg: Cfg, events: list[str]) -> None:
+    state = load_ci_state(cfg)
+    handled = cfg.__dict__.setdefault("handled_prs", set())
+    try:
+        for repo in cfg.code_repos:
+            prs = squad.scoped(cfg, squad.gh(f"repos/{repo}/pulls?state=open&per_page=100") or [], kind=f"{repo} PR #")
+            for pr in prs:
+                m = squad.BRANCH_RE.match((pr.get("head") or {}).get("ref", ""))
+                labels = squad.labels_of(pr)
+                if not m or squad.state_of(labels, squad.PR_STATES) not in CI_WATCH or (repo, pr["number"]) in handled:
+                    continue
+                p, n, item = pr["number"], int(m.group(1)), f"{repo} PR #{pr['number']}"
+                detail = squad.gh(f"repos/{repo}/pulls/{p}") or {}
+                merge_state = detail.get("mergeable_state")
+                head = (detail.get("head") or {}).get("sha", "")
+                base = (detail.get("base") or {}).get("ref") or "main"
+                pair = f"{head}:{(detail.get('base') or {}).get('sha', '')}"
+                rec = state["prs"].setdefault(f"{repo}#{p}", {"sha": "", "attempts": 0})
+                if merge_state in (None, "unknown"):
+                    squad.decide(item, "wait", "GitHub is still working out whether it merges cleanly")
+                    continue
+                if merge_state not in ("dirty", "behind") or rec.get("merge_pair") == pair:
+                    continue
+                rec["merge_pair"] = pair
+                if merge_state == "behind":
+                    if update_pr(ctx, cfg, repo, {**pr, **detail}, base, f"`{base}` has moved on", "", events) == "updated":
+                        events.append(f"{item} brought up to date with {base}")
+                    continue
+                if rec.get("conflict_attempts", 0) >= CONFLICT_ATTEMPTS:
+                    squad.set_label(cfg, repo, p, labels, squad.P_HUMAN, squad.PR_STATES)
+                    squad.post_comment(repo, p, "conflict-human", cfg.persona,
+                                       f"This PR conflicts with `{base}` again after {CONFLICT_ATTEMPTS} resolutions, so I've "
+                                       "stopped. This needs a person to look at it.")
+                    events.append(f"{item} keeps conflicting with {base}, needs human")
+                    continue
+                rec["conflict_attempts"] = rec.get("conflict_attempts", 0) + 1
+                squad.set_label(cfg, repo, p, labels, squad.P_ADDR, squad.PR_STATES)
+                squad.send(ctx, cfg, session_for(cfg, n), conflict_prompt(
+                    cfg, repo, n, p, base, f"`{base}` changed since this PR was last updated."))
+                squad.decide(item, "act", f"conflicts with {base}: resolving them")
+                events.append(f"{item} has conflicts with {base}, resolving them")
     finally:
         save_ci_state(cfg, state)
 
@@ -688,6 +754,7 @@ def run(ctx) -> None:
     events: list[str] = []
     ensure_labels(cfg)
     cfg.ci_blocked = tick_ci(ctx, cfg, events)
+    tick_conflicts(ctx, cfg, events)
     issues = squad.scoped(cfg, squad.open_issues(cfg.issue_repo))
     tick_issues(ctx, cfg, issues, events)
     tick_prs(ctx, cfg, events, {i["number"] for i in issues})

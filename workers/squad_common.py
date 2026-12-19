@@ -50,6 +50,9 @@ TPM_ALSO_RE = re.compile(r"<!-- kc-agent:tpm-also key=([a-z0-9][a-z0-9:._/-]{0,7
 #   scope-fit: fits the ticket; the analyst updated the user stories and the developer makes it here.
 #   scope-new: outside the ticket; the technical product manager offers to raise a new one.
 SCOPE_FIT_MARK = "<!-- kc-agent:scope-fit -->"
+# The developer resolved merge conflicts with the default branch. The reviewer then checks only
+# the resolution, and that check does not count as a review round.
+CONFLICT_FIX_MARK = "<!-- kc-agent:conflict-fix -->"
 SCOPE_NEW_RE = re.compile(r'<!-- kc-agent:scope-new key=([a-z0-9][a-z0-9:._/-]{0,79}) by=([A-Za-z0-9-]{1,39}) title="([^"]{1,200})" -->')
 TPM_OFFER_RE = re.compile(r"<!-- kc-agent:tpm-offer key=([a-z0-9][a-z0-9:._/-]{0,79}) -->")
 STORIES_MARK = "<!-- kc-agent:stories -->"
