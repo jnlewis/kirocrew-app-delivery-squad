@@ -15,6 +15,8 @@ export interface PersonaMeta {
   limit?: { key: 'max_builds' | 'max_rounds'; label: string; fallback: number }
   /** Not a step in the flow: watches over the whole squad, shown after a separator. */
   oversees?: boolean
+  /** What it does so far, when it does only part of its eventual job. */
+  limited?: string
 }
 
 /** A squad's members, top to bottom. Personas without a role are future state. */
@@ -61,11 +63,14 @@ export const FLOW: PersonaMeta[] = [
     description: 'Runs end-to-end regression tests against the deployed application.',
   },
   {
-    key: 'product',
+    key: 'tpm',
+    role: 'tpm',
     title: 'Technical Product Manager',
     icon: <ChartColumn size={16} />,
-    description: 'Oversees the whole product, from what it does to how it is built, and regularly suggests improvements.',
+    description: 'Oversees the whole product, from what it does to how it is built, and regularly suggests improvements. The only worker that raises tickets.',
     oversees: true,
+    mention: { handle: '@tpm', where: 'an issue or PR comment' },
+    limited: 'For now it raises the tickets the squad asks for, avoids duplicates, and answers questions about what changed and why.',
   },
 ]
 
@@ -124,7 +129,7 @@ export const WIZARD_FLOW: WizardItem[] = [
   },
   { kind: 'persona', meta: persona('release'), step: 4, next: { text: 'then' } },
   { kind: 'persona', meta: persona('tester'), step: 5 },
-  { kind: 'persona', meta: persona('product') },
+  { kind: 'persona', meta: persona('tpm') },
 ]
 
 export const ACTIVE: (PersonaMeta & { role: Role })[] = FLOW.filter((p): p is PersonaMeta & { role: Role } => !!p.role)

@@ -127,7 +127,7 @@ def test_message_matches_all_three_scripts():
         "name": "Atlas", "approvers": "ignored", "steering": "Use pnpm.", "guardrails": "- No new deps\n\nKeep tests green"}))
     fields = {"id": "al-00000000", **fields}
     msg = json.loads(script_message(fields))
-    assert set(msg) == {"analyst", "developer", "reviewer"}
+    assert set(msg) == {"analyst", "developer", "reviewer", "tpm"}
     an, dev, rev = _load("gh_analyst"), _load("gh_developer"), _load("gh_reviewer")
 
     a = an.Cfg(json.dumps(msg["analyst"]))
@@ -226,7 +226,7 @@ def test_tick_runs_reviewer_when_builder_fails(monkeypatch):
 
 def test_tick_loads_real_scripts():
     from workers import line_tick
-    assert [role for role, _ in line_tick.PARTS] == ["analyst", "developer", "reviewer"]
+    assert [role for role, _ in line_tick.PARTS] == ["analyst", "developer", "reviewer", "tpm"]
     assert all(callable(m.run) for _, m in line_tick.PARTS)
 
 
@@ -245,7 +245,7 @@ def test_one_job_per_line_start_stop(ctx):
     job = ctx.cron.jobs[0]
     assert job.script == "workers/line_tick.py:run"
     assert job.kw["timeout"] + 5 <= job.kw["timeout_secs"]
-    assert set(json.loads(job.message)) == {"analyst", "developer", "reviewer"}
+    assert set(json.loads(job.message)) == {"analyst", "developer", "reviewer", "tpm"}
 
     state = run(r.stop({"id": a}))
     assert state["lines"][0]["status"] == "stopped" and state["lines"][0]["running"] is False
@@ -554,6 +554,7 @@ def test_task_counts_follow_labels(monkeypatch):
         "analyst": {"active": 2, "waiting": 0},
         "developer": {"active": 2, "waiting": 1},
         "reviewer": {"active": 1, "waiting": 1},
+        "tpm": {"active": 0, "waiting": 0},
     }
 
 
@@ -1039,7 +1040,7 @@ def test_repo_list_includes_org_and_collaborator_repos_and_skips_archived(monkey
 
 def test_no_member_has_a_preset_model():
     from backend.config import ROLES, default_engineer
-    assert {r: default_engineer(r)["model"] for r in ROLES} == {"analyst": "", "developer": "", "reviewer": ""}
+    assert {r: default_engineer(r)["model"] for r in ROLES} == {"analyst": "", "developer": "", "reviewer": "", "tpm": ""}
 
 
 # ── readable errors and "View error" ─────────────────────────────────────────
@@ -1841,3 +1842,114 @@ def test_workers_refer_to_squad_comments_by_role():
     dev = _load("gh_developer")
     d = dev.Cfg(json.dumps({"issue_repo": "me/tracker", "code_repos": ["me/api"]}))
     assert "never thank or address that account" in dev.review_reply_prompt(d, "me/api", 7, 3, 1)
+
+
+# ── technical product manager ────────────────────────────────────────────────
+
+
+def _tpm(monkeypatch, tmp_path, issues=None, comments=None, **extra):
+    fake = FakeGitHub(issues if issues is not None else [], comments or {})
+    tpm = _load("gh_tpm")
+    monkeypatch.setattr(tpm.squad, "gh", fake)
+    msg = {"issue_repo": "me/tracker", "code_repos": ["me/api"], "workspace": str(tmp_path), **extra}
+    return tpm, SessionCtx(json.dumps(msg)), fake
+
+
+def _ask(tpm, tmp_path, key="ci:build", refs=("PR me/api#3",), **kw):
+    cfg = tpm.Cfg(json.dumps({"issue_repo": "me/tracker", "code_repos": ["me/api"], "workspace": str(tmp_path)}))
+    tpm.squad._EVENT_CTX["member"] = "developer"
+    return tpm.squad.request_ticket(cfg, key, "CI build fails on every PR", "outdated lockfile", list(refs), **kw)
+
+
+def test_tpm_raises_one_ticket_per_key_and_merges_duplicates(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Report, Skip
+    tpm, ctx, fake = _tpm(monkeypatch, tmp_path)
+    _ask(tpm, tmp_path, priority=True, technical=True)
+    with pytest.raises(Report) as rep:
+        tpm.run(ctx)
+    assert "raising a ticket for the developer: CI build fails on every PR" in rep.value.message
+    slot, prompt = ctx.sent[-1]
+    assert slot == "tracker-tpm" and "<!-- kc-agent:tpm key=ci:build -->" in prompt
+    assert '--label "priority: high"' in prompt and '--label "agent: ready-for-dev"' in prompt
+    assert "ALREADY covers this" in prompt and "outdated lockfile" in prompt
+
+    _ask(tpm, tmp_path, refs=("PR me/api#4",))  # the same failure seen on another PR
+    with pytest.raises(Skip):
+        tpm.run(ctx)
+    assert len(ctx.sent) == 1  # no second ticket
+
+    fake.issues.append({**_issue(40, ["priority: high", "agent: ready-for-dev"]), "title": "Fix CI",
+                        "body": "<!-- kc-agent:tpm key=ci:build -->\n**[Delivery Squad bot] Technical Product Manager:** ..."})
+    with pytest.raises(Report) as rep:
+        tpm.run(ctx)
+    assert "raised #40: CI build fails on every PR (high priority)" in rep.value.message
+
+    _ask(tpm, tmp_path, refs=("PR me/api#4", "PR me/api#5"))
+    with pytest.raises(Skip):
+        tpm.run(ctx)
+    note = [w for w in fake.writes if w[1] == "repos/me/tracker/issues/40/comments"][-1][2]["body"]
+    assert note.startswith("<!-- kc-agent:tpm-also key=ci:build -->") and "PR me/api#5" in note and "#4" not in note.split("affects")[1]
+
+    fake.issues = [i for i in fake.issues if i["number"] != 40]  # merged and closed
+    with pytest.raises(Skip):
+        tpm.run(ctx)
+    ledger = json.loads((tmp_path / ".delivery-squad" / "tpm-ledger.json").read_text())
+    t = ledger["tickets"]["ci:build"]
+    assert t["status"] == "done" and t["issue"] == 40 and t["refs"] == ["PR me/api#3", "PR me/api#4", "PR me/api#5"]
+    assert [r["from"] for r in t["requests"]] == ["developer"] * 3
+    assert [e["what"] for e in ledger["log"]][:2] == ["ticket requested", "duplicate request merged"]
+    assert not list((tmp_path / ".delivery-squad" / "tpm-inbox").glob("*.json"))
+
+
+def test_tpm_adds_to_an_issue_that_already_covers_the_request(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Report
+    tpm, ctx, fake = _tpm(monkeypatch, tmp_path, issues=[_issue(7, author="someone")])
+    _ask(tpm, tmp_path, key="ci:lint")
+    with pytest.raises(Report):
+        tpm.run(ctx)
+    fake.comments[7] = [_comment(70, 7, "<!-- kc-agent:tpm-also key=ci:lint -->\nalso this", at="2099-01-01T00:00:00Z")]
+    with pytest.raises(Report) as rep:
+        tpm.run(ctx)
+    assert "added to #7" in rep.value.message
+
+
+def test_tpm_finds_its_open_tickets_on_github_even_without_its_log(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Skip
+    issue = {**_issue(41), "body": "<!-- kc-agent:tpm key=ci:build -->\nx"}
+    tpm, ctx, fake = _tpm(monkeypatch, tmp_path, issues=[issue])
+    _ask(tpm, tmp_path)
+    with pytest.raises(Skip):
+        tpm.run(ctx)
+    assert ctx.sent == []
+    assert any(w[1] == "repos/me/tracker/issues/41/comments" for w in fake.writes)
+
+
+def test_tpm_answers_mentions_from_its_log(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Report
+    issues = [_issue(9, comments=1)]
+    ask = _comment(90, 9, "@tpm why did the gallery stop showing comments?", at="2099-01-01T00:00:00Z")
+    tpm, ctx, fake = _tpm(monkeypatch, tmp_path, issues=issues, comments={9: [ask]})
+    with pytest.raises(Report) as rep:
+        tpm.run(ctx)
+    assert "#9 @tpm mentioned, replying" in rep.value.message
+    prompt = ctx.sent[-1][1]
+    assert "you do no hands-on development" in prompt and "Your ticket log" in prompt and "This is a question" in prompt
+
+
+def test_only_the_tpm_raises_issues():
+    from workers import squad_common as squad
+    rules = squad.comment_rules(squad.Cfg(json.dumps({"issue_repo": "me/x", "workspace": "/w"})))
+    assert "Never create a GitHub issue yourself" in rules and "/w/.delivery-squad/tpm-inbox/" in rules
+
+
+def test_tick_runs_the_tpm_last_and_old_messages_still_run(monkeypatch):
+    line_tick, ctx, calls, Report, Skip = _tick(monkeypatch, None, None)
+    order = []
+    monkeypatch.setattr(line_tick, "PARTS", (*line_tick.PARTS, ("tpm", SimpleNamespace(run=lambda c: order.append("tpm") or (_ for _ in ()).throw(Skip())))))
+    with pytest.raises(Skip):
+        line_tick.run(ctx)  # this message has no "tpm" part: it is skipped
+    assert order == []
+    ctx.message = json.dumps({**json.loads(ctx.message), "tpm": {"name": "Technical Product Manager"}})
+    with pytest.raises(Skip):
+        line_tick.run(ctx)
+    assert order == ["tpm"] and [c[0] for c in calls][-3:] == ["analyst", "developer", "reviewer"]

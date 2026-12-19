@@ -272,6 +272,7 @@ export const css = `
 .dsq-repo-desc.dsq-wrap{white-space:normal}
 .dsq-flow-chip .dsq-eng-title:has(.dsq-chip-name){flex-wrap:nowrap;align-items:flex-start;white-space:normal}
 .dsq-chip-name{min-width:0}
+.dsq-limited{display:flex;align-items:baseline;gap:6px}
 .dsq-flow-divider{flex:none;align-self:stretch;width:1px;margin:0 6px;background:var(--border,#d0d7de)}
 .dsq-flow-sep{display:flex;align-items:center;gap:10px;padding:14px 0;font-size:12px;color:var(--muted,#656d76)}
 .dsq-flow-sep::before,.dsq-flow-sep::after{content:"";flex:1;height:1px;background:var(--border,#d0d7de)}

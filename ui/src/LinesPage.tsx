@@ -382,11 +382,11 @@ function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks
             <Fragment key={p.key}>
               {arrow}
               <li className={`dsq-eng dsq-flow-chip${anyRunning ? ' is-running' : ''}`}>
-                <div className="dsq-eng-title">{p.icon} {p.title}</div>
+                <div className="dsq-eng-title">{p.icon}<span className="dsq-chip-name">{p.title}</span></div>
                 <div className="dsq-hint" title={model}>{model}</div>
                 <div className="dsq-task-count" title={tasks?.error ?? undefined}>
                   <strong>{count ? count.active : '—'}</strong>
-                  <span>active {count && count.active === 1 ? 'task' : 'tasks'}</span>
+                  <span>{p.role === 'tpm' ? `open ${count && count.active === 1 ? 'ticket' : 'tickets'}` : `active ${count && count.active === 1 ? 'task' : 'tasks'}`}</span>
                 </div>
                 {count && count.waiting > 0 && <div className="dsq-hint dsq-warn">{count.waiting} {waitingLabel}</div>}
                 {tasks?.error && <div className="dsq-hint dsq-warn">Could not read GitHub</div>}
@@ -400,7 +400,7 @@ function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks
   )
 }
 
-const MEMBER_TITLE: Record<string, string> = { analyst: 'Analyst', developer: 'Developer', reviewer: 'Reviewer' }
+const MEMBER_TITLE: Record<string, string> = { analyst: 'Analyst', developer: 'Developer', reviewer: 'Reviewer', tpm: 'Technical Product Manager' }
 
 function ErrorDialog({ line, onClose }: { line: Line; onClose: () => void }) {
   const [log, setLog] = useState<ErrorLog | null>(null)

@@ -75,6 +75,9 @@ def plan_prompt(cfg: Cfg, n: int, title: str) -> str:
 
 The analyst refined this issue into user stories: the latest comment whose first line is
 `{squad.STORIES_MARK}`. Build your plan on those stories and their acceptance criteria.
+A technical ticket the technical product manager raised (its body starts
+`<!-- kc-agent:tpm key=`) has no user stories: plan from the issue body and its proposed fix,
+and check the plan against what it says the ticket blocks.
 
 1. Read the issue and all comments: `gh issue view {n} --repo {cfg.issue_repo} --comments`.
 2. Fetch the clones and read the code repositories to understand their current state.
@@ -222,7 +225,8 @@ def tick_issues(ctx, cfg: Cfg, issues: list[dict], events: list[str]) -> None:
     repo = cfg.issue_repo
     building = sum(1 for i in issues if squad.I_BUILD in squad.labels_of(i))
 
-    for issue in sorted(issues, key=lambda i: i["number"]):
+    # High-priority tickets first, such as a CI fix every other PR is waiting on.
+    for issue in sorted(issues, key=lambda i: (squad.PRIORITY_LABEL not in squad.labels_of(i), i["number"])):
         n = issue["number"]
         labels = squad.labels_of(issue)
         state = squad.state_of(labels, squad.ISSUE_STATES)

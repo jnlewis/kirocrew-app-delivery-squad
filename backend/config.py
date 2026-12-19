@@ -11,9 +11,9 @@ from pathlib import Path
 from typing import Any
 
 APP_NAME = "delivery-squad"
-ROLES = ("analyst", "developer", "reviewer")
+ROLES = ("analyst", "developer", "reviewer", "tpm")
 LIMITS = {"developer": ("max_builds", "Max concurrent builds", 1), "reviewer": ("max_rounds", "Max review rounds", 3)}
-LABELS = {"analyst": "Analyst", "developer": "Developer", "reviewer": "Reviewer"}
+LABELS = {"analyst": "Analyst", "developer": "Developer", "reviewer": "Reviewer", "tpm": "Technical Product Manager"}
 # Human gates a line can bypass, and which persona acts instead of the human.
 GATES = {"auto_build": "Bypass human approval", "auto_merge": "Bypass human merge"}
 GATE_OWNER = {"auto_build": "developer", "auto_merge": "reviewer"}
@@ -103,7 +103,7 @@ def default_engineer(role: str) -> dict[str, Any]:
         "steering": "",
         "guardrails": [],
     }
-    if role == "analyst":
+    if role in ("analyst", "tpm"):
         return {**common, "name": LABELS[role], "model": ""}
     if role == "developer":
         return {**common, "name": LABELS[role], "model": "", "max_builds": 1}

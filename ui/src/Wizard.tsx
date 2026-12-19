@@ -12,6 +12,7 @@ const STEERING_HINT: Record<Role, string> = {
   analyst: 'e.g. Our users are café staff on tablets. Write stories from the customer and barista point of view.',
   developer: 'e.g. This is a Next.js app using pnpm. Put API handlers in app/api. Run pnpm test before opening a PR.',
   reviewer: 'e.g. Focus on security and accessibility. Our style guide is docs/STYLE.md.',
+  tpm: 'e.g. Our roadmap is in docs/ROADMAP.md. Keep tickets short and link the PRs they affect.',
 }
 const SHARED_STEERING_HINT = 'e.g. A Next.js monorepo for a café ordering app. Product docs are in docs/. Write in plain English for non-technical staff.'
 const SHARED_GUARDRAIL_HINT = 'e.g. Never touch the infra/ folder\nKeep each change small and focused'
@@ -19,6 +20,7 @@ const GUARDRAIL_HINT: Record<Role, string> = {
   analyst: 'e.g. Every story needs at least one acceptance criterion\nFlag anything touching payments as a gap',
   developer: 'e.g. Do not add new dependencies without saying why\nNever edit the database migrations folder',
   reviewer: 'e.g. Reject PRs without tests for new logic',
+  tpm: 'e.g. Never mark a ticket high priority unless it blocks other work',
 }
 
 interface EngineerDraft {
@@ -184,6 +186,7 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
         analyst: fromDraft('analyst', engineers.analyst),
         developer: fromDraft('developer', engineers.developer),
         reviewer: fromDraft('reviewer', engineers.reviewer),
+        tpm: fromDraft('tpm', engineers.tpm),
       })
     } catch (e) {
       setError((e as Error).message)
@@ -302,7 +305,7 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
                 const card = item.kind === 'gate'
                   ? <HumanGate meta={item.meta} bypassed={bypass[item.meta.key]} onBypass={(v) => setBypass((b) => ({ ...b, [item.meta.key]: v }))} />
                   : item.meta.role
-                    ? <PersonaForm step={item.step ?? 0} meta={item.meta} draft={engineers[item.meta.role]} models={models} onChange={(patch) => setEng(item.meta.role!, patch)} />
+                    ? <PersonaForm step={item.step} meta={item.meta} draft={engineers[item.meta.role]} models={models} onChange={(patch) => setEng(item.meta.role!, patch)} />
                     : <FuturePersona step={item.step} meta={item.meta} />
                 return (
                   <Fragment key={p.key}>
@@ -489,7 +492,7 @@ function FuturePersona({ step, meta }: { step?: number; meta: PersonaMeta }) {
 }
 
 function PersonaForm({ step, meta, draft, models, onChange }: {
-  step: number
+  step?: number
   meta: PersonaMeta
   draft: EngineerDraft
   models: ModelOption[]
@@ -499,10 +502,11 @@ function PersonaForm({ step, meta, draft, models, onChange }: {
   return (
     <div className="dsq-eng dsq-persona">
       <div className="dsq-persona-head">
-        <span className="dsq-flow-n">{step}</span>
+        {step !== undefined && <span className="dsq-flow-n">{step}</span>}
         <span className="dsq-eng-title">{meta.icon} {meta.title}</span>
       </div>
       <p className="dsq-hint">{meta.description}</p>
+      {meta.limited && <p className="dsq-hint dsq-limited"><Badge variant="aim">Limited</Badge> {meta.limited}</p>}
       {meta.mention && (
         <div className="dsq-persona-notes">
           {meta.mention && <span className="dsq-note"><AtSign size={13} /> Mention <code>{meta.mention.handle}</code> in {meta.mention.where} to ask it something; it replies in a comment.</span>}

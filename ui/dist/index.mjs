@@ -8,7 +8,8 @@ var BASE = "/api/apps/delivery-squad";
 var ROLES = [
 	"analyst",
 	"developer",
-	"reviewer"
+	"reviewer",
+	"tpm"
 ];
 var ApiError = class extends Error {};
 var api = null;
@@ -305,11 +306,17 @@ var FLOW = [
 		description: "Runs end-to-end regression tests against the deployed application."
 	},
 	{
-		key: "product",
+		key: "tpm",
+		role: "tpm",
 		title: "Technical Product Manager",
 		icon: /* @__PURE__ */ jsx(ChartColumn, { size: 16 }),
-		description: "Oversees the whole product, from what it does to how it is built, and regularly suggests improvements.",
-		oversees: true
+		description: "Oversees the whole product, from what it does to how it is built, and regularly suggests improvements. The only worker that raises tickets.",
+		oversees: true,
+		mention: {
+			handle: "@tpm",
+			where: "an issue or PR comment"
+		},
+		limited: "For now it raises the tickets the squad asks for, avoids duplicates, and answers questions about what changed and why."
 	}
 ];
 var persona = (key) => FLOW.find((p) => p.key === key);
@@ -382,7 +389,7 @@ var WIZARD_FLOW = [
 	},
 	{
 		kind: "persona",
-		meta: persona("product")
+		meta: persona("tpm")
 	}
 ];
 var ACTIVE = FLOW.filter((p) => !!p.role);
@@ -400,14 +407,16 @@ var LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 var STEERING_HINT = {
 	analyst: "e.g. Our users are café staff on tablets. Write stories from the customer and barista point of view.",
 	developer: "e.g. This is a Next.js app using pnpm. Put API handlers in app/api. Run pnpm test before opening a PR.",
-	reviewer: "e.g. Focus on security and accessibility. Our style guide is docs/STYLE.md."
+	reviewer: "e.g. Focus on security and accessibility. Our style guide is docs/STYLE.md.",
+	tpm: "e.g. Our roadmap is in docs/ROADMAP.md. Keep tickets short and link the PRs they affect."
 };
 var SHARED_STEERING_HINT = "e.g. A Next.js monorepo for a café ordering app. Product docs are in docs/. Write in plain English for non-technical staff.";
 var SHARED_GUARDRAIL_HINT = "e.g. Never touch the infra/ folder\nKeep each change small and focused";
 var GUARDRAIL_HINT = {
 	analyst: "e.g. Every story needs at least one acceptance criterion\nFlag anything touching payments as a gap",
 	developer: "e.g. Do not add new dependencies without saying why\nNever edit the database migrations folder",
-	reviewer: "e.g. Reject PRs without tests for new logic"
+	reviewer: "e.g. Reject PRs without tests for new logic",
+	tpm: "e.g. Never mark a ticket high priority unless it blocks other work"
 };
 function toDraft(role, e) {
 	return {
@@ -538,7 +547,8 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 				auto_merge: bypass.auto_merge,
 				analyst: fromDraft("analyst", engineers.analyst),
 				developer: fromDraft("developer", engineers.developer),
-				reviewer: fromDraft("reviewer", engineers.reviewer)
+				reviewer: fromDraft("reviewer", engineers.reviewer),
+				tpm: fromDraft("tpm", engineers.tpm)
 			});
 		} catch (e) {
 			setError(e.message);
@@ -698,7 +708,7 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 										[item.meta.key]: v
 									}))
 								}) : item.meta.role ? /* @__PURE__ */ jsx(PersonaForm, {
-									step: item.step ?? 0,
+									step: item.step,
 									meta: item.meta,
 									draft: engineers[item.meta.role],
 									models,
@@ -1033,7 +1043,7 @@ function PersonaForm({ step, meta, draft, models, onChange }) {
 		children: [
 			/* @__PURE__ */ jsxs("div", {
 				className: "dsq-persona-head",
-				children: [/* @__PURE__ */ jsx("span", {
+				children: [step !== void 0 && /* @__PURE__ */ jsx("span", {
 					className: "dsq-flow-n",
 					children: step
 				}), /* @__PURE__ */ jsxs("span", {
@@ -1048,6 +1058,17 @@ function PersonaForm({ step, meta, draft, models, onChange }) {
 			/* @__PURE__ */ jsx("p", {
 				className: "dsq-hint",
 				children: meta.description
+			}),
+			meta.limited && /* @__PURE__ */ jsxs("p", {
+				className: "dsq-hint dsq-limited",
+				children: [
+					/* @__PURE__ */ jsx(Badge, {
+						variant: "aim",
+						children: "Limited"
+					}),
+					" ",
+					meta.limited
+				]
 			}),
 			meta.mention && /* @__PURE__ */ jsx("div", {
 				className: "dsq-persona-notes",
@@ -1763,7 +1784,8 @@ var SHOW = [
 var MEMBER_TITLE$1 = {
 	analyst: "Analyst",
 	developer: "Developer",
-	reviewer: "Reviewer"
+	reviewer: "Reviewer",
+	tpm: "Technical Product Manager"
 };
 function formatWhen(iso) {
 	if (!iso) return "unknown time";
@@ -2558,6 +2580,7 @@ var css = `
 .dsq-repo-desc.dsq-wrap{white-space:normal}
 .dsq-flow-chip .dsq-eng-title:has(.dsq-chip-name){flex-wrap:nowrap;align-items:flex-start;white-space:normal}
 .dsq-chip-name{min-width:0}
+.dsq-limited{display:flex;align-items:baseline;gap:6px}
 .dsq-flow-divider{flex:none;align-self:stretch;width:1px;margin:0 6px;background:var(--border,#d0d7de)}
 .dsq-flow-sep{display:flex;align-items:center;gap:10px;padding:14px 0;font-size:12px;color:var(--muted,#656d76)}
 .dsq-flow-sep::before,.dsq-flow-sep::after{content:"";flex:1;height:1px;background:var(--border,#d0d7de)}
@@ -3009,11 +3032,10 @@ function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks
 						children: [
 							/* @__PURE__ */ jsxs("div", {
 								className: "dsq-eng-title",
-								children: [
-									p.icon,
-									" ",
-									p.title
-								]
+								children: [p.icon, /* @__PURE__ */ jsx("span", {
+									className: "dsq-chip-name",
+									children: p.title
+								})]
 							}),
 							/* @__PURE__ */ jsx("div", {
 								className: "dsq-hint",
@@ -3023,7 +3045,7 @@ function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks
 							/* @__PURE__ */ jsxs("div", {
 								className: "dsq-task-count",
 								title: tasks?.error ?? void 0,
-								children: [/* @__PURE__ */ jsx("strong", { children: count ? count.active : "—" }), /* @__PURE__ */ jsxs("span", { children: ["active ", count && count.active === 1 ? "task" : "tasks"] })]
+								children: [/* @__PURE__ */ jsx("strong", { children: count ? count.active : "—" }), /* @__PURE__ */ jsx("span", { children: p.role === "tpm" ? `open ${count && count.active === 1 ? "ticket" : "tickets"}` : `active ${count && count.active === 1 ? "task" : "tasks"}` })]
 							}),
 							count && count.waiting > 0 && /* @__PURE__ */ jsxs("div", {
 								className: "dsq-hint dsq-warn",
@@ -3051,7 +3073,8 @@ function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks
 var MEMBER_TITLE = {
 	analyst: "Analyst",
 	developer: "Developer",
-	reviewer: "Reviewer"
+	reviewer: "Reviewer",
+	tpm: "Technical Product Manager"
 };
 function ErrorDialog({ line, onClose }) {
 	const [log, setLog] = useState(null);

@@ -479,6 +479,8 @@ def task_counts(line: dict[str, Any]) -> dict[str, Any]:
     for issue in issues:
         if "pull_request" in issue or not scoped(_label_names(issue)):
             continue
+        if "<!-- kc-agent:tpm key=" in str(issue.get("body") or ""):
+            counts["tpm"]["active"] += 1  # an open ticket the technical product manager raised
         for label in _label_names(issue):
             if label in ISSUE_TASKS:
                 role, kind = ISSUE_TASKS[label]

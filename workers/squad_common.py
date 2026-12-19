@@ -42,6 +42,10 @@ AGENT_MARK = "<!-- kc-agent"
 PLAN_MARK = "<!-- kc-agent:plan -->"
 # A worker's reply to a suggestion it checks with the issue's author before acting on.
 DISCUSS_MARK = "<!-- kc-agent:discuss -->"
+# The first line of every issue the Technical Product Manager raises, and of its note on an
+# existing issue that already covers a request. The key is how it spots duplicates.
+TPM_KEY_RE = re.compile(r"<!-- kc-agent:tpm key=([a-z0-9][a-z0-9:._/-]{0,79}) -->")
+TPM_ALSO_RE = re.compile(r"<!-- kc-agent:tpm-also key=([a-z0-9][a-z0-9:._/-]{0,79}) -->")
 STORIES_MARK = "<!-- kc-agent:stories -->"
 REVIEW_RE = re.compile(r"<!-- kc-agent:review round=(\d+) verdict=(\w+) -->")
 BUILDER_RE = re.compile(r"<!-- kc-agent:builder round=(\d+) -->")  # developer replies to a review
@@ -86,8 +90,11 @@ ISSUE_LABELS = {k: v for k, v in LABELS.items() if k in ISSUE_STATES}
 SQUAD_LABEL = "Delivery Squad"
 SQUAD_LABEL_SPEC = {SQUAD_LABEL: ("0052CC", "Delivery Squad works on this")}
 PR_LABELS = {k: v for k, v in LABELS.items() if k in PR_STATES}
+# Tickets the squad must do first, such as a fix for a CI failure that blocks every PR.
+PRIORITY_LABEL = "priority: high"
+PRIORITY_LABEL_SPEC = {PRIORITY_LABEL: ("B60205", "Delivery Squad does this first")}
 
-HANDLES = ("analyst", "developer", "reviewer")
+HANDLES = ("analyst", "developer", "reviewer", "tpm")
 MENTION_WINDOW = timedelta(days=3)
 
 
@@ -107,6 +114,7 @@ class Cfg:
 
     role = "Agent"
     default_name = "Agent"
+    member = ""  # the role's key in logs; defaults to role.lower()
 
     def __init__(self, raw: str):
         try:
@@ -154,7 +162,7 @@ class Cfg:
         self.persona = self.role if name.casefold() == self.role.casefold() else f"Agent {name} ({self.role})"
         self.poll = int(c.get("poll_secs", 120))
         self.require_label = c.get("require_label") is True
-        _EVENT_CTX["member"] = self.role.lower()
+        _EVENT_CTX["member"] = self.member or self.role.lower()
         _open_debug(c.get("debug"))
         debug("config", issue_repo=self.issue_repo, code_repos=self.code_repos,
               access=self.access, allowlist=sorted(self.allowlist), require_label=self.require_label,
@@ -461,6 +469,40 @@ def login_of(item: dict | None) -> str:
     return ((item or {}).get("user") or {}).get("login", "")
 
 
+# ── the Technical Product Manager's inbox ─────────────────────────────────────
+
+
+def squad_dir(cfg: Cfg) -> str:
+    return f"{cfg.workspace}/.delivery-squad"
+
+
+def inbox_dir(cfg: Cfg) -> str:
+    return f"{squad_dir(cfg)}/tpm-inbox"
+
+
+def ticket_key(text: str) -> str:
+    key = re.sub(r"[^a-z0-9:._/-]+", "-", str(text).lower()).strip("-")[:80]
+    return key or "ticket"
+
+
+def request_ticket(cfg: Cfg, key: str, title: str, why: str, refs: list[str], *,
+                   priority: bool = False, technical: bool = False) -> str:
+    """Ask the Technical Product Manager for a ticket. It raises at most one per key
+    and adds later requests for the same key to that ticket."""
+    folder = Path(inbox_dir(cfg))
+    folder.mkdir(parents=True, exist_ok=True)
+    record = {"key": ticket_key(key), "title": str(title)[:200], "why": str(why)[:4000],
+              "refs": [str(r)[:120] for r in refs][:30], "priority": bool(priority),
+              "technical": bool(technical), "from": _EVENT_CTX["member"], "at": time.time()}
+    name = f"{time.time_ns()}-{record['from'] or 'worker'}.json"
+    tmp = folder / f".{name}.tmp"
+    tmp.write_text(json.dumps(record), encoding="utf-8")
+    tmp.replace(folder / name)
+    event("request", key=record["key"], result="asked the technical product manager for a ticket")
+    decide(record["key"], "act", f"asked the technical product manager for a ticket: {record['title']}")
+    return record["key"]
+
+
 def is_stage_comment(cfg: Cfg, c: dict) -> bool:
     """An approver comment that drives the workflow: a command, or feedback
     that is not addressed to a persona by @mention."""
@@ -578,6 +620,11 @@ def comment_rules(cfg: Cfg) -> str:
 - Comments whose first line starts `<!-- kc-agent` come from the squad's own workers, even
   though GitHub shows them under the account the squad posts with. Refer to them by role
   ("the developer", "the reviewer"); never thank or address that account by @login for them.
+- Never create a GitHub issue yourself: only the Technical Product Manager raises tickets.
+  If you find work outside this ticket that needs a ticket of its own, ask it by writing ONE
+  JSON file into `{inbox_dir(cfg)}/` (any new file name ending `.json`) with
+  {{"key": "<short-kebab-id>", "title": "...", "why": "...", "refs": ["issue #N" or "PR owner/repo#N"]}},
+  and say in your comment that you asked it.
 - The person who opened the issue owns the request. When someone else suggests changing
   it, or people are discussing it with each other, don't just do what the latest comment
   says: give your view (agree or disagree, and why, or an alternative), then ask the
