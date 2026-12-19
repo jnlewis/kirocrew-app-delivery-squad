@@ -45,8 +45,9 @@ changed and why.
 - **Ask for changes on a PR.** The analyst checks the request against the ticket: a small change
   updates the user stories and is made in the same PR; anything bigger gets offered as a new
   ticket by the Technical Product Manager, the only worker that raises tickets.
-- **Talk to it.** Mention `@analyst` or `@developer` on an issue, or `@reviewer` on a
-  pull request, and that member answers in a comment.
+- **Talk to it.** Mention `@analyst` on an issue, `@developer` on an issue or its pull
+  request, `@reviewer` on a pull request, or `@tpm` anywhere, and that worker answers in a
+  comment.
 - **Share the work.** Turn on the `Delivery Squad` label filter so the squad only
   takes the issues you hand it, leaving the rest to people or other agents.
 - **Steer it.** Give every worker, or just one, background on your project and guardrails
