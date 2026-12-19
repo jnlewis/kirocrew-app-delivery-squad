@@ -2,6 +2,7 @@ import asyncio
 import json
 import sys
 import time
+import urllib.parse
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -76,6 +77,12 @@ class Cron:
         job.last_run_ts = time.time()
         job.runs = getattr(job, "runs", 0) + 1
         return True
+
+
+@pytest.fixture(autouse=True)
+def _own_home(tmp_path_factory, monkeypatch):
+    """Scripts default their workspace under the home folder: never let a test write the real one."""
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
 
 
 @pytest.fixture
@@ -332,10 +339,16 @@ class FakeGitHub:
     mergeable_state = "clean"
     readable = {}  # extra read-only paths, e.g. rules or branch protection
     admins = set()  # logins GitHub reports as admins of the issue repository
+    checks = {}  # ref (branch or head SHA) -> failing check names, or a list of check-run dicts
+    update_errors = {}  # PR number -> the error update-branch gives
 
     def __call__(self, *args, data=None):
         if args and args[0] == "-X":
             self.writes.append((args[1], args[2], data))
+            if args[1] == "PUT" and args[2].endswith("/update-branch"):
+                n = int(args[2].split("/pulls/")[1].split("/")[0])
+                if n in self.update_errors:
+                    raise RuntimeError(f"gh api {args[2]} failed: {self.update_errors[n]}")
             if args[1] == "PUT" and args[2].endswith("/merge") and self.merge_error:
                 raise RuntimeError(f"gh api {args[2]} failed: {self.merge_error}")
             if args[1] == "POST" and args[2].endswith("/labels") and "/issues/" in args[2]:
@@ -347,6 +360,12 @@ class FakeGitHub:
         path = args[-1]
         if path.endswith("/labels?per_page=100"):
             return []
+        if "/check-runs" in path:
+            ref = urllib.parse.unquote(path.split("/commits/")[1].split("/check-runs")[0])
+            runs = self.checks.get(ref, [])
+            if runs and isinstance(runs[0], str):
+                runs = [{"id": i + 1, "name": n, "status": "completed", "conclusion": "failure"} for i, n in enumerate(runs)]
+            return {"check_runs": runs}
         if "/issues/comments?since=" in path:
             return [c for cs in self.comments.values() for c in cs]
         if "/issues?state=open" in path:
@@ -751,7 +770,7 @@ def test_new_lines_get_their_own_workspace_and_owner_named_clones(ctx):
     r = LineService(ctx)
     a = run(r.create({"line": line(code_repos=["alice/api", "bob/api"])}))["created"]  # same name, different owners
     stored = run(r.state())["lines"][0]
-    assert stored["workspace"] == str(Path.home() / "delivery-squad" / a)
+    assert stored["workspace"] == str(lines_mod.WORKSPACE_ROOT / a)
     assert stored["clone_layout"] == "owner" and "workspace" not in stored["developer"]
     msg = json.loads(script_message(stored))
     assert {part["workspace"] for part in msg.values()} == {stored["workspace"]}
@@ -765,7 +784,7 @@ def test_custom_workspace_and_tilde(ctx):
     a = run(r.create({"line": line(workspace="~/code/squad")}))["created"]
     assert run(r.state())["lines"][0]["workspace"] == str(Path.home() / "code" / "squad")
     run(r.update({"id": a, "line": line(workspace="")}))  # cleared: back to the default
-    assert run(r.state())["lines"][0]["workspace"] == str(Path.home() / "delivery-squad" / a)
+    assert run(r.state())["lines"][0]["workspace"] == str(lines_mod.WORKSPACE_ROOT / a)
 
 
 def test_older_lines_keep_their_clone_paths_until_the_workspace_changes(ctx):
@@ -1953,3 +1972,154 @@ def test_tick_runs_the_tpm_last_and_old_messages_still_run(monkeypatch):
     with pytest.raises(Skip):
         line_tick.run(ctx)
     assert order == ["tpm"] and [c[0] for c in calls][-3:] == ["analyst", "developer", "reviewer"]
+
+
+# ── CI failures ──────────────────────────────────────────────────────────────
+
+
+def _squad_pr(n, issue, sha, state="agent: approved"):
+    return {"number": n, "title": f"PR {n}", "head": {"ref": f"agent/issue-{issue}", "sha": sha},
+            "labels": [{"name": state}], "user": {"login": "me"}, "created_at": "2026-12-01T00:00:00Z"}
+
+
+def _ci_dev(monkeypatch, tmp_path, prs, issues=(), checks=None):
+    fake = FakeGitHub(list(issues), prs=prs)
+    fake.checks = checks or {}
+    dev = _load("gh_developer")
+    monkeypatch.setattr(dev.squad, "gh", fake)
+    ctx = SessionCtx(json.dumps({"issue_repo": "me/tracker", "code_repos": ["me/api"], "workspace": str(tmp_path)}))
+    return dev, ctx, fake
+
+
+def _inbox(tmp_path):
+    return [json.loads(f.read_text()) for f in sorted((tmp_path / ".delivery-squad" / "tpm-inbox").glob("*.json"))]
+
+
+def test_a_pr_with_its_own_ci_failure_is_fixed_and_sent_back_to_review(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Report, Skip
+    dev, ctx, fake = _ci_dev(monkeypatch, tmp_path, [_squad_pr(3, 9, "aaa1111")], checks={"aaa1111": ["unit tests"]})
+    with pytest.raises(Report) as rep:
+        dev.run(ctx)
+    assert "me/api PR #3 CI failing (unit tests), fixing it" in rep.value.message
+    assert ("POST", "repos/me/api/issues/3/labels", {"labels": ["agent: addressing-review"]}) in fake.writes
+    slot, prompt = ctx.sent[-1]
+    assert slot == "tracker-issue-9" and "unit tests" in prompt and "--log-failed" in prompt
+    assert '--add-label "agent: needs-review"' in prompt and "ask the technical product manager" in prompt
+    with pytest.raises(Skip):
+        dev.run(ctx)  # same head: not asked twice
+    for attempt in range(2):
+        fake.checks = {f"bbb{attempt}": ["unit tests"]}
+        fake.prs[0]["head"]["sha"] = f"bbb{attempt}"
+        with pytest.raises(Report):
+            dev.run(ctx)
+    fake.checks = {"ccc": ["unit tests"]}
+    fake.prs[0]["head"]["sha"] = "ccc"
+    with pytest.raises(Report) as rep:
+        dev.run(ctx)
+    assert "needs human" in rep.value.message
+    assert ("POST", "repos/me/api/issues/3/labels", {"labels": ["agent: needs-human"]}) in fake.writes
+    assert _inbox(tmp_path) == []  # nothing shared, so no ticket
+
+
+def test_a_check_failing_on_several_prs_goes_to_the_tpm_and_pauses_builds(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Report
+    prs = [_squad_pr(3, 9, "s3"), _squad_pr(4, 10, "s4", "agent: needs-review")]
+    approved = _comment(1, 11, "<!-- kc-agent:plan -->\nplan", author="me", at="2026-12-16T01:00:00Z")
+    go = _comment(2, 11, "/approve", author="me", at="2026-12-16T02:00:00Z")
+    urgent_plan = _comment(3, 12, "<!-- kc-agent:plan -->\nplan", author="me", at="2026-12-16T01:00:00Z")
+    urgent_go = _comment(4, 12, "/approve", author="me", at="2026-12-16T02:00:00Z")
+    issues = [_issue(11, ["agent: awaiting-approval"], comments=2), _issue(12, ["agent: awaiting-approval", "priority: high"], comments=2)]
+    dev, ctx, fake = _ci_dev(monkeypatch, tmp_path, prs, issues, checks={"s3": ["build"], "s4": ["build", "lint"]})
+    fake.comments = {11: [approved, go], 12: [urgent_plan, urgent_go]}
+    with pytest.raises(Report) as rep:
+        dev.run(ctx)
+    msg = rep.value.message
+    assert "CI check “build” fails across me/api: asked the TPM for a fix ticket" in msg
+    assert "me/api PR #4 CI failing (lint), fixing it" in msg  # lint is #4's own problem
+    assert "#12 approved, building" in msg and "#11 approved" not in msg  # only the urgent one builds
+    [req] = _inbox(tmp_path)
+    assert req["key"] == "ci:me/api:build" and req["priority"] and req["technical"] and req["from"] == "developer"
+    assert req["refs"] == ["PR me/api#3", "PR me/api#4"]
+    notes = [w for w in fake.writes if w[1].endswith("/comments") and "ci-shared key=ci:me/api:build" in w[2]["body"]]
+    assert [w[1] for w in notes] == ["repos/me/api/issues/3/comments", "repos/me/api/issues/4/comments"]
+    assert not any(w[1] == "repos/me/api/issues/3/labels" for w in fake.writes)  # #3 is left alone
+
+    # Next tick: nothing new to ask or say.
+    sent = len(ctx.sent)
+    fake.writes.clear()
+    fake.checks["s4"] = ["build"]
+    try:
+        dev.run(ctx)
+    except Exception:
+        pass
+    assert len(_inbox(tmp_path)) == 1 and not any("ci-shared" in str(w[2]) for w in fake.writes)
+
+
+def test_the_fix_brings_each_affected_pr_up_to_date(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Report
+    prs = [_squad_pr(3, 9, "s3"), _squad_pr(4, 10, "s4")]
+    dev, ctx, fake = _ci_dev(monkeypatch, tmp_path, prs, checks={"s3": ["build"], "s4": ["build"]})
+    with pytest.raises(Report):
+        dev.run(ctx)
+    ledger = tmp_path / ".delivery-squad" / "tpm-ledger.json"
+    ledger.write_text(json.dumps({"tickets": {"ci:me/api:build": {"key": "ci:me/api:build", "status": "done", "issue": 50}}, "log": []}))
+    fake.checks = {}
+    fake.update_errors = {4: "HTTP 422: merge conflict between base and head"}
+    fake.writes.clear()
+    with pytest.raises(Report) as rep:
+        dev.run(ctx)
+    assert "me/api PR #3 updated from main after #50" in rep.value.message
+    assert "me/api PR #4 has conflicts with main, resolving them" in rep.value.message
+    assert ("PUT", "repos/me/api/pulls/3/update-branch", {}) in fake.writes
+    note = next(w[2]["body"] for w in fake.writes if w[1] == "repos/me/api/issues/3/comments")
+    assert "#50 fixed the CI failure" in note and "its review stands" in note
+    assert not any(w[1] == "repos/me/api/issues/3/labels" for w in fake.writes)  # approval kept
+    assert ("POST", "repos/me/api/issues/4/labels", {"labels": ["agent: addressing-review"]}) in fake.writes
+    prompt = ctx.sent[-1][1]
+    assert "git -C" in prompt and "merge origin/main" in prompt and '--add-label "agent: needs-review"' in prompt
+
+
+def test_a_failure_on_the_default_branch_is_shared_and_clears_when_main_is_green(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Report
+    dev, ctx, fake = _ci_dev(monkeypatch, tmp_path, [_squad_pr(3, 9, "s3")], checks={"main": ["deploy"], "s3": ["deploy"]})
+    with pytest.raises(Report):
+        dev.run(ctx)
+    [req] = _inbox(tmp_path)
+    assert req["refs"] == ["PR me/api#3", "me/api main"]
+    assert not any(w[1] == "repos/me/api/issues/3/labels" for w in fake.writes)
+    fake.checks = {}  # fixed on main some other way, e.g. a person merged a fix
+    with pytest.raises(Report) as rep:
+        dev.run(ctx)
+    assert "me/api PR #3 updated from main after A change on the default branch" in rep.value.message
+
+
+def test_pending_ci_is_waited_for():
+    dev = _load("gh_developer")
+    fake = FakeGitHub([])
+    fake.checks = {"x": [{"id": 1, "name": "build", "status": "in_progress", "conclusion": None},
+                         {"id": 2, "name": "lint", "status": "completed", "conclusion": "success"},
+                         {"id": 3, "name": "tests", "status": "completed", "conclusion": "failure"},
+                         {"id": 4, "name": "tests", "status": "completed", "conclusion": "success"}]}
+    dev.squad.gh = fake
+    assert dev.failing_checks("me/api", "x") == (set(), True)  # the re-run of tests passed
+
+
+def test_a_failure_already_fixed_on_main_is_cleared_by_updating_the_pr(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Report
+    ok = [{"id": 9, "name": "Validate, test, and build", "status": "completed", "conclusion": "success"}]
+    dev, ctx, fake = _ci_dev(monkeypatch, tmp_path, [_squad_pr(31, 27, "86b0f08")],
+                             checks={"main": ok, "86b0f08": ["Validate, test, and build"]})
+    with pytest.raises(Report) as rep:
+        dev.run(ctx)
+    assert "me/api PR #31 updated from main, where CI passes" in rep.value.message
+    note = next(w[2]["body"] for w in fake.writes if w[1] == "repos/me/api/issues/31/comments")
+    assert "`main` passes “Validate, test, and build”, which fails here" in note and "its review stands" in note
+    assert ctx.sent == [] and _inbox(tmp_path) == []  # no code changes, no ticket
+
+    # If CI still fails after the update, it is the PR's own problem.
+    fake.prs[0]["head"]["sha"] = "merge01"
+    fake.checks["merge01"] = ["Validate, test, and build"]
+    fake.update_errors = {31: "HTTP 422: There are no new commits on the base branch."}
+    with pytest.raises(Report) as rep:
+        dev.run(ctx)
+    assert "me/api PR #31 CI failing (Validate, test, and build), fixing it" in rep.value.message

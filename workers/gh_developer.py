@@ -30,6 +30,8 @@ it is not plan feedback. Each issue has one developer session, `<issue-repo-name
 from __future__ import annotations
 
 import importlib.util
+import json
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -196,6 +198,266 @@ in {repo} (your PR for issue {cfg.issue_repo}#{n}) and asked for changes.
 {common(cfg)}"""
 
 
+def ci_fix_prompt(cfg: Cfg, repo: str, n: int, pr: int, checks: list[str], sha: str) -> str:
+    wt = f"{cfg.worktrees[repo]}/issue-{n}"
+    return f"""[squad-developer] CI failed on your PR #{pr} in {repo} (issue {cfg.issue_repo}#{n}) at `{sha[:7]}`:
+{", ".join(checks)}. The default branch is green and no other squad PR fails the same way, so this is
+most likely this PR's own problem.
+
+1. Read the failure: `gh pr checks {pr} --repo {repo}`, then `gh run view <run id> --repo {repo} --log-failed`.
+2. If this PR caused it, fix it in `{wt}` (if missing: `git -C {cfg.clones[repo]} worktree add {wt} agent/issue-{n}`),
+   re-run the project's checks, commit and `git -C {wt} push`. Do not rewrite history.
+3. If it is NOT caused by this PR (something outside its scope, such as a broken dependency or a
+   flaky test), change no code: ask the technical product manager for a ticket (see the rules below).
+4. Post ONE PR comment (`gh pr comment {pr} --repo {repo} --body-file <file>`) whose first line is
+   `<!-- kc-agent:ci-fix -->`: what failed, what you changed (short SHA) or why it is outside this PR,
+   and what you ran.
+5. Immediately after that comment posts, run {squad.relabel(repo, "pr", pr, squad.P_ADDR, squad.P_NEEDS)}.
+{common(cfg)}"""
+
+
+def conflict_prompt(cfg: Cfg, repo: str, n: int, pr: int, base: str, fixed_by: str) -> str:
+    wt = f"{cfg.worktrees[repo]}/issue-{n}"
+    return f"""[squad-developer] {fixed_by} fixed the CI failure on `{base}`. Bringing your PR #{pr} in {repo}
+(issue {cfg.issue_repo}#{n}) up to date with `{base}` hit merge conflicts.
+
+1. In `{wt}` (if missing: `git -C {cfg.clones[repo]} worktree add {wt} agent/issue-{n}`):
+   `git -C {wt} fetch origin` and `git -C {wt} merge origin/{base}`.
+2. Resolve every conflict so the PR keeps its own change AND what `{base}` now has. Re-run the
+   project's checks, commit the merge and `git -C {wt} push`. Never force-push or rebase.
+3. Post ONE PR comment whose first line is `<!-- kc-agent:ci-update -->`: that you brought it up to
+   date with `{base}`, which files had conflicts and how you resolved them, and what you ran.
+   Say the reviewer will look at it again, since resolving the conflicts changed the PR's code.
+4. Immediately after that comment posts, run {squad.relabel(repo, "pr", pr, squad.P_ADDR, squad.P_NEEDS)}.
+{common(cfg)}"""
+
+
+# ── CI ────────────────────────────────────────────────────────────────────────
+#
+# Each tick the developer reads the CI checks of the squad's open PRs that are waiting
+# (needs review or approved) and of each code repository's default branch.
+#   - A check failing on the default branch, or on two or more of those PRs, is SHARED: the
+#     developer asks the technical product manager for one high-priority technical ticket,
+#     comments once on each affected PR, and starts no new builds until it is fixed.
+#   - First, a check that fails on a PR but passes on the default branch may already be fixed
+#     there: the PR is brought up to date (once per head) before anything else.
+#   - A check failing only on one PR is that PR's own: the developer fixes it on the branch
+#     and the PR goes back to review (at most CI_FIX_ATTEMPTS times per PR).
+#   - When the ticket is done (or the check passes on the default branch again), each affected
+#     PR is brought up to date with the default branch. A clean update keeps its approval;
+#     a conflict is resolved by the developer and the PR goes back to review.
+
+CI_FAILED = {"failure", "timed_out", "startup_failure"}
+CI_WATCH = (squad.P_NEEDS, squad.P_OK)
+CI_FIX_ATTEMPTS = 3
+
+
+def failing_checks(repo: str, ref: str) -> tuple[set[str], bool]:
+    """The names of the checks failing on *ref* (latest run of each), and whether any still run."""
+    failed, running, _passed = check_results(repo, ref)
+    return failed, running
+
+
+def check_results(repo: str, ref: str) -> tuple[set[str], bool, set[str]]:
+    """Failing check names, whether any still run, and passing check names, on *ref*."""
+    data = squad.gh(f"repos/{repo}/commits/{urllib.parse.quote(ref, safe='')}/check-runs?per_page=100") or {}
+    latest: dict[str, dict] = {}
+    for run in data.get("check_runs") or []:
+        name = str(run.get("name") or "")
+        if name and (name not in latest or run.get("id", 0) > latest[name].get("id", 0)):
+            latest[name] = run
+    failed = {n for n, r in latest.items() if r.get("status") == "completed" and r.get("conclusion") in CI_FAILED}
+    running = any(r.get("status") != "completed" for r in latest.values())
+    passed = {n for n, r in latest.items() if r.get("status") == "completed" and r.get("conclusion") == "success"}
+    return failed, running, passed
+
+
+def _ci_state_path(cfg: Cfg) -> Path:
+    return Path(squad.squad_dir(cfg)) / "ci-state.json"
+
+
+def load_ci_state(cfg: Cfg) -> dict:
+    try:
+        data = json.loads(_ci_state_path(cfg).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data.setdefault("prs", {})
+    data.setdefault("shared", {})
+    return data
+
+
+def save_ci_state(cfg: Cfg, state: dict) -> None:
+    path = _ci_state_path(cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=1), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _tpm_tickets(cfg: Cfg) -> dict:
+    try:
+        data = json.loads((Path(squad.squad_dir(cfg)) / "tpm-ledger.json").read_text(encoding="utf-8"))
+        return data.get("tickets") or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def update_pr(ctx, cfg: Cfg, repo: str, pr: dict, base: str, why: str, conflict_by: str, events: list[str]) -> str:
+    """Bring a squad PR up to date with *base*: "updated", "conflict", "current" or "error".
+    A clean update keeps the PR's review; conflicts go to the developer, then back to review."""
+    p, m = pr["number"], squad.BRANCH_RE.match((pr.get("head") or {}).get("ref", ""))
+    item = f"{repo} PR #{p}"
+    try:
+        squad.gh("-X", "PUT", f"repos/{repo}/pulls/{p}/update-branch", data={})
+    except RuntimeError as exc:
+        text = str(exc).lower()
+        if "conflict" in text:
+            squad.set_label(cfg, repo, p, squad.labels_of(pr), squad.P_ADDR, squad.PR_STATES)
+            squad.send(ctx, cfg, session_for(cfg, int(m.group(1))), conflict_prompt(cfg, repo, int(m.group(1)), p, base, conflict_by))
+            squad.decide(item, "act", f"{why}; bringing the PR up to date hit conflicts: resolving them")
+            events.append(f"{item} has conflicts with {base}, resolving them")
+            return "conflict"
+        if "no new commits" in text or "up to date" in text:
+            squad.decide(item, "skip", f"already up to date with {base}")
+            return "current"
+        squad.decide(item, "wait", f"could not bring it up to date with {base}: {str(exc)[:200]}")
+        return "error"
+    squad.post_comment(repo, p, "ci-update", cfg.persona,
+                       f"{why}, so I brought this PR up to date with `{base}`. CI is running again. "
+                       "Nothing in the PR's own code changed, so its review stands.")
+    squad.decide(item, "act", f"{why}: brought the PR up to date with {base}")
+    return "updated"
+
+
+def _revisit(ctx, cfg: Cfg, entry: dict, events: list[str]) -> None:
+    """The shared failure is fixed: bring each affected PR up to date with the default branch."""
+    repo, base = entry["repo"], entry["base"]
+    fixed_by = f"#{entry['issue']}" if entry.get("issue") else "A change on the default branch"
+    open_prs = {pr["number"]: pr for pr in squad.gh(f"repos/{repo}/pulls?state=open&per_page=100") or []}
+    for p in entry["prs"]:
+        pr = open_prs.get(p)
+        if not pr or not squad.BRANCH_RE.match((pr.get("head") or {}).get("ref", "")):
+            continue
+        if update_pr(ctx, cfg, repo, pr, base, f"{fixed_by} fixed the CI failure", fixed_by, events) == "updated":
+            events.append(f"{repo} PR #{p} updated from {base} after {fixed_by}")
+
+
+def tick_ci(ctx, cfg: Cfg, events: list[str]) -> list[dict]:
+    """Watch CI; returns the shared failures still waiting for a fix (they pause new builds)."""
+    state = load_ci_state(cfg)
+    tickets = _tpm_tickets(cfg)
+    try:
+        for repo in cfg.code_repos:
+            info = squad.gh(f"repos/{repo}") or {}
+            base = info.get("default_branch") or "main"
+            main_failed, _, main_passed = check_results(repo, base)
+            prs = squad.scoped(cfg, squad.gh(f"repos/{repo}/pulls?state=open&per_page=100") or [], kind=f"{repo} PR #")
+            watched: dict[int, tuple[dict, set[str]]] = {}
+            for pr in prs:
+                m = squad.BRANCH_RE.match((pr.get("head") or {}).get("ref", ""))
+                state_label = squad.state_of(squad.labels_of(pr), squad.PR_STATES)
+                if not m or state_label not in CI_WATCH:
+                    continue
+                sha = (pr.get("head") or {}).get("sha", "")
+                failed, running = failing_checks(repo, sha)
+                rec = state["prs"].setdefault(f"{repo}#{pr['number']}", {"sha": "", "attempts": 0})
+                fixed_on_base = sorted(failed & main_passed)
+                if fixed_on_base and rec.get("updated_sha") != sha:
+                    # The default branch passes what fails here: the fix may already be there.
+                    rec["updated_sha"] = sha
+                    result = update_pr(ctx, cfg, repo, pr, base, f"`{base}` passes “{', '.join(fixed_on_base)}”, which fails here",
+                                       f"A change on `{base}`", events)
+                    if result in ("updated", "conflict"):
+                        if result == "updated":
+                            events.append(f"{repo} PR #{pr['number']} updated from {base}, where CI passes")
+                        continue  # judge it again once CI has run on the updated branch
+                if failed:
+                    watched[pr["number"]] = (pr, failed)
+                elif running:
+                    squad.decide(f"{repo} PR #{pr['number']}", "wait", "CI is still running")
+            counts: dict[str, int] = {}
+            for _pr, failed in watched.values():
+                for name in failed:
+                    counts[name] = counts.get(name, 0) + 1
+            shared = set(main_failed) | {name for name, k in counts.items() if k >= 2}
+
+            for name in sorted(shared):
+                key = squad.ticket_key(f"ci:{repo}:{name}")
+                affected = sorted(p for p, (_pr, failed) in watched.items() if name in failed)
+                entry = state["shared"].get(key)
+                if entry is None or entry.get("status") == "done":
+                    entry = state["shared"][key] = {"key": key, "repo": repo, "base": base, "check": name,
+                                                    "on_main": name in main_failed, "prs": [], "status": "open",
+                                                    "since": round(time.time())}
+                new = [p for p in affected if p not in entry["prs"]]
+                if new or "asked_at" not in entry:
+                    where = [f"PR {repo}#{p}" for p in affected] + ([f"{repo} {base}"] if name in main_failed else [])
+                    squad.request_ticket(
+                        cfg, key, f"CI check “{name}” fails in {repo}",
+                        f"The “{name}” check fails on {('the default branch `' + base + '` and ') if name in main_failed else ''}"
+                        f"{len(affected)} squad PR{'s' if len(affected) != 1 else ''}, so it is not caused by any one PR. "
+                        "Every PR it affects is blocked until it is fixed.", where, priority=True, technical=True)
+                    entry["asked_at"] = round(time.time())
+                    events.append(f"CI check “{name}” fails across {repo}: asked the TPM for a fix ticket")
+                for p in new:
+                    squad.post_comment(repo, p, f"ci-shared key={key}", cfg.persona,
+                                       f"CI fails here on “{name}”, but not because of this PR: it also fails on "
+                                       f"{'`' + base + '` and ' if name in main_failed else ''}other squad PRs. I've asked the "
+                                       "technical product manager for a high-priority ticket to fix it, and I'll bring this "
+                                       "PR up to date once that fix is merged.")
+                    entry["prs"].append(p)
+                    squad.decide(f"{repo} PR #{p}", "wait", f"CI check “{name}” is broken across the squad: waiting for the fix")
+
+            for p, (pr, failed) in watched.items():
+                own = sorted(failed - shared)
+                if not own:
+                    continue
+                item, sha = f"{repo} PR #{p}", (pr.get("head") or {}).get("sha", "")
+                rec = state["prs"].setdefault(f"{repo}#{p}", {"sha": "", "attempts": 0})
+                if rec["sha"] == sha:
+                    squad.decide(item, "wait", f"already working on CI failing at {sha[:7]}: {', '.join(own)}")
+                    continue
+                labels = squad.labels_of(pr)
+                m = squad.BRANCH_RE.match((pr.get("head") or {}).get("ref", ""))
+                if rec["attempts"] >= CI_FIX_ATTEMPTS:
+                    squad.set_label(cfg, repo, p, labels, squad.P_HUMAN, squad.PR_STATES)
+                    squad.post_comment(repo, p, "ci-human", cfg.persona,
+                                       f"CI still fails on {', '.join(own)} after {CI_FIX_ATTEMPTS} attempts, so I've stopped. "
+                                       "This needs a person to look at it.")
+                    rec["sha"] = sha
+                    events.append(f"{item} CI still failing after {CI_FIX_ATTEMPTS} fixes, needs human")
+                    continue
+                rec.update(sha=sha, attempts=rec["attempts"] + 1)
+                squad.set_label(cfg, repo, p, labels, squad.P_ADDR, squad.PR_STATES)
+                squad.send(ctx, cfg, session_for(cfg, int(m.group(1))), ci_fix_prompt(cfg, repo, int(m.group(1)), p, own, sha))
+                squad.decide(item, "act", f"CI fails only on this PR ({', '.join(own)}): fixing it")
+                events.append(f"{item} CI failing ({', '.join(own)}), fixing it")
+
+            # A shared failure that has since cleared on the default branch counts as fixed.
+            for entry in state["shared"].values():
+                if (entry["repo"] == repo and entry["status"] == "open" and entry.get("on_main")
+                        and entry["check"] not in main_failed):
+                    entry["fixed_on_main"] = True
+
+        blocked = []
+        for entry in state["shared"].values():
+            if entry["status"] != "open":
+                continue
+            ticket = tickets.get(entry["key"]) or {}
+            if ticket.get("issue"):
+                entry["issue"] = ticket["issue"]
+            if ticket.get("status") == "done" or entry.get("fixed_on_main"):
+                entry.update(status="done", done_at=round(time.time()))
+                _revisit(ctx, cfg, entry, events)
+            else:
+                blocked.append(entry)
+        return blocked
+    finally:
+        save_ci_state(cfg, state)
+
+
 # ── the tick ──────────────────────────────────────────────────────────────────
 
 
@@ -219,6 +481,18 @@ def open_agent_pr(cfg: Cfg, n: int) -> tuple[str, int] | None:
         if prs:
             return repo, prs[0]["number"]
     return None
+
+
+def _paused(cfg: Cfg, issue: dict, item: str, facts: dict) -> bool:
+    """New builds wait while a shared CI failure is unfixed; high-priority tickets go ahead."""
+    blocked = getattr(cfg, "ci_blocked", [])
+    if not blocked or squad.PRIORITY_LABEL in squad.labels_of(issue):
+        return False
+    first = blocked[0]
+    fix = f"#{first['issue']}" if first.get("issue") else "a fix ticket"
+    squad.decide(item, "wait", f"builds are paused: CI check “{first['check']}” is broken in {first['repo']} "
+                 f"until {fix} is merged", **facts)
+    return True
 
 
 def tick_issues(ctx, cfg: Cfg, issues: list[dict], events: list[str]) -> None:
@@ -270,6 +544,8 @@ def tick_issues(ctx, cfg: Cfg, issues: list[dict], events: list[str]) -> None:
                     squad.decide(item, "wait", f"ready to build, but {building} of {cfg.max_builds} "
                                  "builds are running: queued until one opens its PR", **facts)
                     continue  # queued until a running build opens its PR
+                if _paused(cfg, issue, item, facts):
+                    continue
                 squad.decide(item, "act", "plan is the latest comment and approval is bypassed: building", **facts)
                 squad.set_label(cfg, repo, n, labels, squad.I_BUILD, squad.ISSUE_STATES)
                 announce_build(cfg, n)
@@ -293,6 +569,8 @@ def tick_issues(ctx, cfg: Cfg, issues: list[dict], events: list[str]) -> None:
                     squad.decide(item, "wait", f"approved, but {building} of {cfg.max_builds} builds "
                                  "are running: queued until one opens its PR", **facts)
                     continue  # approved; queued until a running build opens its PR
+                if _paused(cfg, issue, item, facts):
+                    continue
                 squad.decide(item, "act", f"@{(human.get('user') or {}).get('login')} approved: building", **facts)
                 squad.set_label(cfg, repo, n, labels, squad.I_BUILD, squad.ISSUE_STATES)
                 announce_build(cfg, n)
@@ -387,6 +665,7 @@ def run(ctx) -> None:
     cfg = Cfg(ctx.message)
     events: list[str] = []
     ensure_labels(cfg)
+    cfg.ci_blocked = tick_ci(ctx, cfg, events)
     issues = squad.scoped(cfg, squad.open_issues(cfg.issue_repo))
     tick_issues(ctx, cfg, issues, events)
     tick_prs(ctx, cfg, events, {i["number"] for i in issues})
