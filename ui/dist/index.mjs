@@ -268,7 +268,7 @@ var FLOW = [
 		handoff: "agent: needs-review",
 		mention: {
 			handle: "@developer",
-			where: "an issue comment"
+			where: "an issue or PR comment"
 		},
 		limit: {
 			key: "max_builds",

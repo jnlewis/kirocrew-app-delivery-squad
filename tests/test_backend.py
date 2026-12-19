@@ -860,12 +860,21 @@ def test_reviewer_answers_mentions_on_its_prs_only(monkeypatch):
     assert not any("/labels" in w[1] for w in fake.writes)
 
 
-def test_developer_ignores_pr_mentions():
+def test_developer_answers_mentions_on_its_own_prs(monkeypatch):
+    from kiro_crew.cron_script import Report
+    ask = _pr_note(95, 31, "@developer what should I do now that the CI check failed?", author="me")
+    fake = FakeGitHub([_issue(27, ["agent: pr-open"])], prs=[_squad_pr(31, 27, "s31", "agent: needs-human")])
+    orig = fake.__call__
     dev = _load("gh_developer")
-    fake = FakeGitHub([_issue(9, ["agent: pr-open"], comments=0)], {30: [_pr_comment(90, 9, "@developer hi", repo="me/tracker")]})
-    d = dev.Cfg(json.dumps({"issue_repo": "me/tracker", "code_repos": ["me/api"], "approvers": ["me"]}))
-    dev.squad.gh = fake
-    assert dev.squad.pending_mentions(d, "developer", "me/tracker", {9}) == []
+    monkeypatch.setattr(dev.squad, "gh", lambda *a, data=None: ([ask] if "repos/me/api/issues/comments?since=" in a[-1] else
+                                                                [] if "/issues/comments?since=" in a[-1] else orig(*a, data=data)))
+    ctx = SessionCtx(json.dumps({"issue_repo": "me/tracker", "code_repos": ["me/api"], "approvers": ["me"]}))
+    with pytest.raises(Report) as rep:
+        dev.run(ctx)
+    assert "me/api PR #31 @developer mentioned, replying" in rep.value.message
+    slot, prompt = ctx.sent[-1]
+    assert slot == "tracker-issue-27" and "This is a question, not a task" in prompt
+    assert ("POST", "repos/me/api/issues/comments/95/reactions", {"content": "eyes"}) in fake.writes
 
 
 # ── only act on issues and PRs labelled "Delivery Squad" ─────────────────────
@@ -2123,3 +2132,110 @@ def test_a_failure_already_fixed_on_main_is_cleared_by_updating_the_pr(monkeypat
     with pytest.raises(Report) as rep:
         dev.run(ctx)
     assert "me/api PR #31 CI failing (Validate, test, and build), fixing it" in rep.value.message
+
+
+# ── a person asks for a change on a squad PR ─────────────────────────────────
+
+
+def _pr_note(cid, pr, text, author="maint", at="2099-01-01T00:00:00Z", repo="me/api"):
+    return {"id": cid, "body": text, "user": {"login": author}, "created_at": at,
+            "issue_url": f"https://api.github.com/repos/{repo}/issues/{pr}",
+            "html_url": f"https://github.com/{repo}/pull/{pr}#issuecomment-{cid}", "reactions": {"eyes": 0}}
+
+
+def _analyst(monkeypatch, tmp_path, prs, comments, issues=()):
+    fake = FakeGitHub(list(issues), {"pr": comments}, prs=prs)
+    orig = fake.__call__
+
+    class Fake(FakeGitHub):
+        pass
+
+    an = _load("gh_analyst")
+
+    def gh(*args, data=None):
+        path = args[-1]
+        if "/issues/comments?since=" in path:
+            return comments if "repos/me/api/" in path else []
+        if path.startswith("repos/me/tracker/issues/") and path.rsplit("/", 1)[1].isdigit():
+            return {"number": int(path.rsplit("/", 1)[1]), "body": "", "user": {"login": "riley-chen"}}
+        return orig(*args, data=data)
+
+    monkeypatch.setattr(an.squad, "gh", gh)
+    msg = {"issue_repo": "me/tracker", "code_repos": ["me/api"], "workspace": str(tmp_path),
+           "access": "list", "allowlist": ["maint", "riley-chen"]}
+    return an, SessionCtx(json.dumps(msg)), fake
+
+
+def test_a_change_request_on_a_pr_goes_to_the_issues_analyst(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Report
+    ask = _pr_note(80, 3, "Can the cards show the author's name too?")
+    ignored = [_pr_note(81, 3, "@reviewer is this ok?"), _pr_note(82, 3, "/approve"),
+               _pr_note(83, 3, "<!-- kc-agent -->\nbot"), _pr_note(84, 3, "please change it", author="stranger")]
+    an, ctx, fake = _analyst(monkeypatch, tmp_path, [_squad_pr(3, 9, "s3")], [*ignored, ask])
+    with pytest.raises(Report) as rep:
+        an.run(ctx)
+    assert "PR #3 change request from @maint, checking scope" in rep.value.message
+    assert ("POST", "repos/me/api/issues/comments/80/reactions", {"content": "eyes"}) in fake.writes
+    assert ("POST", "repos/me/api/issues/3/labels", {"labels": ["agent: addressing-review"]}) in fake.writes
+    slot, prompt = ctx.sent[-1]
+    assert slot == "tracker-issue-9-analyst" and len(ctx.sent) == 1
+    assert "author's name too" in prompt and "requested by @riley-chen" in prompt
+    assert "B. FITS THE TICKET" in prompt and "<!-- kc-agent:scope-fit -->" in prompt
+    assert '--add-label "agent: changes-requested"' in prompt and '--add-label "agent: approved"' in prompt
+    assert "kc-agent:scope-new key=" in prompt and "by=maint" in prompt
+
+
+def test_a_fitting_change_is_made_in_the_same_pr(monkeypatch):
+    from kiro_crew.cron_script import Report
+    review = _comment(1, 3, "<!-- kc-agent:review round=1 verdict=approve -->\nok", at="2026-12-16T01:00:00Z")
+    fit = _comment(2, 3, "<!-- kc-agent:scope-fit -->\nfits", at="2026-12-16T02:00:00Z")
+    fake = FakeGitHub([_issue(9, ["agent: pr-open"])], {3: [review, fit]}, prs=[_squad_pr(3, 9, "s3", "agent: changes-requested")])
+    dev, ctx = _persona("gh_developer", fake, monkeypatch)
+    with pytest.raises(Report) as rep:
+        dev.run(ctx)
+    assert "PR #3 developer making the requested change" in rep.value.message
+    prompt = ctx.sent[-1][1]
+    assert "revised the user stories" in prompt and "<!-- kc-agent:builder round=1 -->" in prompt
+
+
+def test_out_of_scope_requests_get_a_ticket_offer_and_raise_on_reply(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Report, Skip
+    new = _pr_note(90, 3, '<!-- kc-agent:scope-new key=author-profiles by=maint title="Author profile pages" -->\n'
+                          "**[Delivery Squad bot] Analyst:** outside this ticket", at="2099-01-01T00:00:00Z")
+    tpm, ctx, fake = _tpm(monkeypatch, tmp_path, access="list", allowlist=["maint"])
+    rows = [new]
+    orig = fake.__call__
+
+    def gh(*args, data=None):
+        if "/issues/comments?since=" in args[-1]:
+            return rows if "repos/me/api/" in args[-1] else []
+        return orig(*args, data=data)
+
+    monkeypatch.setattr(tpm.squad, "gh", gh)
+    with pytest.raises(Report) as rep:
+        tpm.run(ctx)
+    assert "me/api PR #3: offered @maint a new ticket" in rep.value.message
+    offer = next(w[2]["body"] for w in fake.writes if w[1] == "repos/me/api/issues/3/comments")
+    assert offer.startswith("<!-- kc-agent:tpm-offer key=author-profiles -->") and "reply `/raise`" in offer
+    with pytest.raises(Skip):
+        tpm.run(ctx)  # offered once
+    rows.append(_pr_note(91, 3, "/raise", author="stranger", at="2099-01-01T00:01:00Z"))
+    with pytest.raises(Skip):
+        tpm.run(ctx)
+    rows.append(_pr_note(92, 3, "/raise", author="maint", at="2099-01-01T00:02:00Z"))
+    with pytest.raises(Report) as rep:
+        tpm.run(ctx)
+    assert "raising a ticket for @maint: Author profile pages" in rep.value.message
+    prompt = ctx.sent[-1][1]
+    assert "<!-- kc-agent:tpm key=author-profiles by=maint -->" in prompt and "Raised for @maint" in prompt
+    assert "priority: high" not in prompt and "ready-for-dev" not in prompt  # a feature: the analyst starts it
+
+
+def test_a_tpm_ticket_belongs_to_the_person_it_was_raised_for():
+    from workers import squad_common as squad
+    issue = {"user": {"login": "squad-account"}, "body": "<!-- kc-agent:tpm key=x by=riley-chen -->\n..."}
+    assert squad.requester_of(issue) == "riley-chen"
+    assert squad.requester_of({"user": {"login": "riley-chen"}, "body": "plain"}) == "riley-chen"
+    an = _load("gh_analyst")
+    a = an.Cfg(json.dumps({"issue_repo": "me/tracker"}))
+    assert "raised this issue for @riley-chen" in an.analysis_prompt(a, 5, "x", "riley-chen")

@@ -198,6 +198,23 @@ in {repo} (your PR for issue {cfg.issue_repo}#{n}) and asked for changes.
 {common(cfg)}"""
 
 
+def scope_change_prompt(cfg: Cfg, repo: str, n: int, pr: int, rnd: int) -> str:
+    wt = f"{cfg.worktrees[repo]}/issue-{n}"
+    return f"""[squad-developer] Someone asked for a change on your PR #{pr} in {repo} (issue {cfg.issue_repo}#{n}). The
+analyst judged that it fits the ticket and revised the user stories: the latest issue comment whose first
+line is `{squad.STORIES_MARK}`, and its note on the PR starting `{squad.SCOPE_FIT_MARK}`.
+
+1. Read both, and the request they answer: `gh issue view {n} --repo {cfg.issue_repo} --comments`,
+   `gh pr view {pr} --repo {repo} --comments`.
+2. Make exactly what changed in the stories, in `{wt}` (if missing:
+   `git -C {cfg.clones[repo]} worktree add {wt} agent/issue-{n}`). Re-run the project's checks, commit and
+   `git -C {wt} push`. Do not rewrite history.
+3. Post ONE PR comment whose first line is `<!-- kc-agent:builder round={rnd} -->`: what you changed
+   (short SHA), and what you ran.
+4. Immediately after that comment posts, run {squad.relabel(repo, "pr", pr, squad.P_ADDR, squad.P_NEEDS)}.
+{common(cfg)}"""
+
+
 def ci_fix_prompt(cfg: Cfg, repo: str, n: int, pr: int, checks: list[str], sha: str) -> str:
     wt = f"{cfg.worktrees[repo]}/issue-{n}"
     return f"""[squad-developer] CI failed on your PR #{pr} in {repo} (issue {cfg.issue_repo}#{n}) at `{sha[:7]}`:
@@ -578,7 +595,7 @@ def tick_issues(ctx, cfg: Cfg, issues: list[dict], events: list[str]) -> None:
                 squad.send(ctx, cfg, session, build_prompt(cfg, n))
                 events.append(f"#{n} approved, building")
             else:
-                author, commenter = squad.login_of(issue), squad.login_of(human)
+                author, commenter = squad.requester_of(issue), squad.login_of(human)
                 mentioned = _needs_discussion(human, author)
                 squad.set_label(cfg, repo, n, labels, squad.I_PLAN, squad.ISSUE_STATES)
                 if mentioned is None:
@@ -648,9 +665,14 @@ def tick_prs(ctx, cfg: Cfg, events: list[str], issues_in_scope: set[int]) -> Non
                 cs = squad.comments(repo, p)
                 review = squad.latest(cs, lambda c: squad.REVIEW_RE.search(squad.body(c)))
                 rnd = int(squad.REVIEW_RE.search(squad.body(review)).group(1)) if review else 1
+                scope = squad.latest(cs, lambda c: squad.SCOPE_FIT_MARK in squad.body(c))
                 squad.set_label(cfg, repo, p, labels, squad.P_ADDR, squad.PR_STATES)
-                squad.send(ctx, cfg, session_for(cfg, n), review_reply_prompt(cfg, repo, n, p, rnd))
-                events.append(f"{tag}PR #{p} round {rnd}: developer answering review")
+                if scope and (review is None or scope["created_at"] > review["created_at"]):
+                    squad.send(ctx, cfg, session_for(cfg, n), scope_change_prompt(cfg, repo, n, p, rnd))
+                    events.append(f"{tag}PR #{p} developer making the requested change")
+                else:
+                    squad.send(ctx, cfg, session_for(cfg, n), review_reply_prompt(cfg, repo, n, p, rnd))
+                    events.append(f"{tag}PR #{p} round {rnd}: developer answering review")
 
             elif state == squad.P_ADDR:
                 cs = squad.comments(repo, p)
@@ -671,6 +693,13 @@ def run(ctx) -> None:
     tick_prs(ctx, cfg, events, {i["number"] for i in issues})
     squad.handle_mentions(ctx, cfg, "developer", cfg.issue_repo, squad.live_issue_numbers(issues),
                           lambda n: session_for(cfg, n), events)
+    # @developer on one of its own PRs: it wrote the code, so it answers there too.
+    for repo in cfg.code_repos:
+        prs = squad.scoped(cfg, squad.gh(f"repos/{repo}/pulls?state=open&per_page=100") or [], kind=f"{repo} PR #")
+        issue_of = {p["number"]: int(m.group(1)) for p in prs
+                    if (m := squad.BRANCH_RE.match((p.get("head") or {}).get("ref", "")))}
+        squad.handle_mentions(ctx, cfg, "developer", repo, set(issue_of),
+                              lambda p: session_for(cfg, issue_of[p]), events, kind="pr")
     if not events:
         raise Skip()
     raise Report(f"developer {cfg.folder}: " + "; ".join(events))

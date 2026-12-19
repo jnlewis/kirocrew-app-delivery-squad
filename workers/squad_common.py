@@ -44,8 +44,14 @@ PLAN_MARK = "<!-- kc-agent:plan -->"
 DISCUSS_MARK = "<!-- kc-agent:discuss -->"
 # The first line of every issue the Technical Product Manager raises, and of its note on an
 # existing issue that already covers a request. The key is how it spots duplicates.
-TPM_KEY_RE = re.compile(r"<!-- kc-agent:tpm key=([a-z0-9][a-z0-9:._/-]{0,79}) -->")
+TPM_KEY_RE = re.compile(r"<!-- kc-agent:tpm key=([a-z0-9][a-z0-9:._/-]{0,79})(?: by=([A-Za-z0-9-]{1,39}))? -->")
 TPM_ALSO_RE = re.compile(r"<!-- kc-agent:tpm-also key=([a-z0-9][a-z0-9:._/-]{0,79}) -->")
+# A person's change request on a squad PR, as the analyst judged it:
+#   scope-fit: fits the ticket; the analyst updated the user stories and the developer makes it here.
+#   scope-new: outside the ticket; the technical product manager offers to raise a new one.
+SCOPE_FIT_MARK = "<!-- kc-agent:scope-fit -->"
+SCOPE_NEW_RE = re.compile(r'<!-- kc-agent:scope-new key=([a-z0-9][a-z0-9:._/-]{0,79}) by=([A-Za-z0-9-]{1,39}) title="([^"]{1,200})" -->')
+TPM_OFFER_RE = re.compile(r"<!-- kc-agent:tpm-offer key=([a-z0-9][a-z0-9:._/-]{0,79}) -->")
 STORIES_MARK = "<!-- kc-agent:stories -->"
 REVIEW_RE = re.compile(r"<!-- kc-agent:review round=(\d+) verdict=(\w+) -->")
 BUILDER_RE = re.compile(r"<!-- kc-agent:builder round=(\d+) -->")  # developer replies to a review
@@ -467,6 +473,13 @@ def people_mentioned(c: dict) -> list[str]:
 
 def login_of(item: dict | None) -> str:
     return ((item or {}).get("user") or {}).get("login", "")
+
+
+def requester_of(issue: dict) -> str:
+    """Who owns an issue's request: its author or, for a ticket the technical product manager
+    raised for someone, that person."""
+    m = TPM_KEY_RE.search(str(issue.get("body") or ""))
+    return (m.group(2) if m and m.group(2) else "") or login_of(issue)
 
 
 # ── the Technical Product Manager's inbox ─────────────────────────────────────

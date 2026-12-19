@@ -85,8 +85,8 @@ write this code, and your job is to find real problems, not to be agreeable.
    and developer response (`gh pr view {pr} --repo {repo} --comments`, `gh pr diff {pr} --repo {repo}`).
    The plan may span several code repositories ({", ".join(cfg.code_repos)}); review
    only this PR's part, but flag anything it breaks for a sibling PR.
-2. Work out the AGREED SCOPE before you judge the code: start from the user stories and their
-   "Done when" criteria, then apply every later decision in the thread in order (a story or
+2. Work out the AGREED SCOPE before you judge the code: start from the LATEST user stories comment
+   (the analyst revises them when a change request fits the ticket) and their "Done when" criteria, then apply every later decision in the thread in order (a story or
    feature dropped, added back or changed, a rule such as an ordering). The approved plan is
    the final word on scope. Where the stories and the approved plan disagree, follow the plan,
    and note the difference only if the thread never settled it.

@@ -35,9 +35,16 @@ through new issues the way a small delivery team would:
 
 You stay in charge of the two steps that matter: approving a plan (reply `/approve`)
 and merging the pull request. Either one can be handed to the squad instead.
-**Release Manager** and **Tester** are on the way, and later a **Technical Product Manager**
-that oversees the whole product and regularly suggests improvements.
+**Release Manager** and **Tester** are on the way. The **Technical Product Manager** oversees
+the squad; for now it raises tickets, avoids duplicates and answers `@tpm` questions about what
+changed and why.
 
+- **It keeps PRs moving.** The developer watches CI: it fixes a PR's own failures, and when
+  the same check breaks across PRs it asks the **Technical Product Manager** for one
+  high-priority ticket, pauses new builds, and brings each PR up to date once it's fixed.
+- **Ask for changes on a PR.** The analyst checks the request against the ticket: a small change
+  updates the user stories and is made in the same PR; anything bigger gets offered as a new
+  ticket by the Technical Product Manager, the only worker that raises tickets.
 - **Talk to it.** Mention `@analyst` or `@developer` on an issue, or `@reviewer` on a
   pull request, and that member answers in a comment.
 - **Share the work.** Turn on the `Delivery Squad` label filter so the squad only

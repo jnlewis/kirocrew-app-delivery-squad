@@ -37,7 +37,7 @@ export const FLOW: PersonaMeta[] = [
     icon: <Hammer size={16} />,
     description: 'Picks up the user stories, plans the technical implementation, then builds it and raises a pull request in each code repository it changes.',
     handoff: 'agent: needs-review',
-    mention: { handle: '@developer', where: 'an issue comment' },
+    mention: { handle: '@developer', where: 'an issue or PR comment' },
     limit: { key: 'max_builds', label: 'Max concurrent builds', fallback: 1 },
   },
   {
