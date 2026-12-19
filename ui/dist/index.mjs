@@ -9,6 +9,7 @@ var ROLES = [
 	"analyst",
 	"developer",
 	"reviewer",
+	"release",
 	"tpm"
 ];
 var ApiError = class extends Error {};
@@ -295,9 +296,15 @@ var FLOW = [
 	},
 	{
 		key: "release",
+		role: "release",
 		title: "Release Manager",
 		icon: /* @__PURE__ */ jsx(Rocket, { size: 16 }),
-		description: "Deploys the application to staging or production."
+		description: "Owns pipelines and delivery. It learns how each repository deploys, follows every merge to staging and posts the link, sends a failed deploy back to the developer, and releases to production on /release.",
+		handoff: "agent: in-staging",
+		mention: {
+			handle: "@release",
+			where: "an issue comment"
+		}
 	},
 	{
 		key: "tester",
@@ -380,12 +387,27 @@ var WIZARD_FLOW = [
 		kind: "persona",
 		meta: persona("release"),
 		step: 4,
-		next: { text: "then" }
+		next: {
+			text: "deploys the merge to staging and posts the link with",
+			label: "agent: in-staging"
+		}
 	},
 	{
 		kind: "persona",
 		meta: persona("tester"),
-		step: 5
+		step: 5,
+		next: { text: "then" }
+	},
+	{
+		kind: "gate",
+		meta: {
+			key: "auto_release",
+			title: "Human releases",
+			icon: /* @__PURE__ */ jsx(UserCheck, { size: 16 }),
+			description: "Someone the Security setting allows checks it in staging and replies /release on the issue. The release manager then releases it to production and closes the issue.",
+			bypassLabel: "Bypass: release from staging automatically when CI on the default branch is green and no high-priority ticket is open",
+			bypassedDescription: "Skipped. The release manager releases each issue from staging on its own, unless someone has commented on it there. Until the Tester joins, nobody checks staging first."
+		}
 	},
 	{
 		kind: "persona",
@@ -408,7 +430,8 @@ var STEERING_HINT = {
 	analyst: "e.g. Our users are café staff on tablets. Write stories from the customer and barista point of view.",
 	developer: "e.g. This is a Next.js app using pnpm. Put API handlers in app/api. Run pnpm test before opening a PR.",
 	reviewer: "e.g. Focus on security and accessibility. Our style guide is docs/STYLE.md.",
-	tpm: "e.g. Our roadmap is in docs/ROADMAP.md. Keep tickets short and link the PRs they affect."
+	tpm: "e.g. Our roadmap is in docs/ROADMAP.md. Keep tickets short and link the PRs they affect.",
+	release: "e.g. Staging is https://staging.example.com. Production deploys run from the deploy-prod workflow."
 };
 var SHARED_STEERING_HINT = "e.g. A Next.js monorepo for a café ordering app. Product docs are in docs/. Write in plain English for non-technical staff.";
 var SHARED_GUARDRAIL_HINT = "e.g. Never touch the infra/ folder\nKeep each change small and focused";
@@ -416,7 +439,8 @@ var GUARDRAIL_HINT = {
 	analyst: "e.g. Every story needs at least one acceptance criterion\nFlag anything touching payments as a gap",
 	developer: "e.g. Do not add new dependencies without saying why\nNever edit the database migrations folder",
 	reviewer: "e.g. Reject PRs without tests for new logic",
-	tpm: "e.g. Never mark a ticket high priority unless it blocks other work"
+	tpm: "e.g. Never mark a ticket high priority unless it blocks other work",
+	release: "e.g. Never release on a Friday afternoon"
 };
 function toDraft(role, e) {
 	return {
@@ -470,7 +494,8 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 	});
 	const [bypass, setBypass] = useState({
 		auto_build: editing?.auto_build ?? false,
-		auto_merge: editing?.auto_merge ?? false
+		auto_merge: editing?.auto_merge ?? false,
+		auto_release: editing?.auto_release ?? false
 	});
 	const [name, setName] = useState(editing?.name ?? "");
 	const [nameTouched, setNameTouched] = useState(!!editing);
@@ -545,9 +570,11 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 				guardrails: shared.guardrails.split("\n").map((g) => g.trim()).filter(Boolean),
 				auto_build: bypass.auto_build,
 				auto_merge: bypass.auto_merge,
+				auto_release: bypass.auto_release,
 				analyst: fromDraft("analyst", engineers.analyst),
 				developer: fromDraft("developer", engineers.developer),
 				reviewer: fromDraft("reviewer", engineers.reviewer),
+				release: fromDraft("release", engineers.release),
 				tpm: fromDraft("tpm", engineers.tpm)
 			});
 		} catch (e) {
@@ -840,6 +867,8 @@ function Wizard({ editing, allLines, defaults, repos, reposLoading, reposError, 
 								/* @__PURE__ */ jsx("dd", { children: bypass.auto_build ? "Bypassed: the developer builds without waiting" : "A person replies /approve to each plan" }),
 								/* @__PURE__ */ jsx("dt", { children: "Merge" }),
 								/* @__PURE__ */ jsx("dd", { children: bypass.auto_merge ? "Bypassed: the reviewer merges what it approves" : "A person merges each approved PR" }),
+								/* @__PURE__ */ jsx("dt", { children: "Release" }),
+								/* @__PURE__ */ jsx("dd", { children: bypass.auto_release ? "Bypassed: the release manager releases from staging on its own" : "A person replies /release once it is in staging" }),
 								/* @__PURE__ */ jsx("dt", { children: "Who can direct it" }),
 								/* @__PURE__ */ jsxs("dd", { children: [ACCESS_SUMMARY[access], access === "list" && allowed.map((l) => /* @__PURE__ */ jsx("code", { children: l }, l))] }),
 								/* @__PURE__ */ jsx("dt", { children: "All workers" }),
@@ -1790,6 +1819,7 @@ var MEMBER_TITLE$1 = {
 	analyst: "Analyst",
 	developer: "Developer",
 	reviewer: "Reviewer",
+	release: "Release Manager",
 	tpm: "Technical Product Manager"
 };
 function formatWhen(iso) {
@@ -3031,7 +3061,7 @@ function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks
 					const eng = line[p.role];
 					const model = eng.model ? models.find((m) => m.id === eng.model)?.name ?? eng.model : "Default model";
 					const count = tasks?.counts?.[p.role];
-					const waitingLabel = p.role === "developer" ? "awaiting approval" : "needs a human";
+					const waitingLabel = p.role === "developer" ? "awaiting approval" : p.role === "release" ? "in staging, awaiting /release" : "needs a human";
 					return /* @__PURE__ */ jsxs(Fragment, { children: [arrow, /* @__PURE__ */ jsxs("li", {
 						className: `dsq-eng dsq-flow-chip${anyRunning ? " is-running" : ""}`,
 						children: [
@@ -3050,7 +3080,7 @@ function LineCard({ line, now, busy, models, tasks, tasksLoading, onRefreshTasks
 							/* @__PURE__ */ jsxs("div", {
 								className: "dsq-task-count",
 								title: tasks?.error ?? void 0,
-								children: [/* @__PURE__ */ jsx("strong", { children: count ? count.active : "—" }), /* @__PURE__ */ jsx("span", { children: p.role === "tpm" ? `open ${count && count.active === 1 ? "ticket" : "tickets"}` : `active ${count && count.active === 1 ? "task" : "tasks"}` })]
+								children: [/* @__PURE__ */ jsx("strong", { children: count ? count.active : "—" }), /* @__PURE__ */ jsx("span", { children: p.role === "tpm" ? `open ${count && count.active === 1 ? "ticket" : "tickets"}` : p.role === "release" ? "releasing" : `active ${count && count.active === 1 ? "task" : "tasks"}` })]
 							}),
 							count && count.waiting > 0 && /* @__PURE__ */ jsxs("div", {
 								className: "dsq-hint dsq-warn",
@@ -3079,6 +3109,7 @@ var MEMBER_TITLE = {
 	analyst: "Analyst",
 	developer: "Developer",
 	reviewer: "Reviewer",
+	release: "Release Manager",
 	tpm: "Technical Product Manager"
 };
 function ErrorDialog({ line, onClose }) {

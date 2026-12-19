@@ -456,6 +456,8 @@ ISSUE_TASKS = {
     "agent: planning": ("developer", "active"),
     "agent: awaiting-approval": ("developer", "waiting"),
     "agent: building": ("developer", "active"),
+    "agent: in-staging": ("release", "waiting"),
+    "agent: releasing": ("release", "active"),
 }
 PR_TASKS = {
     "agent: changes-requested": ("developer", "active"),

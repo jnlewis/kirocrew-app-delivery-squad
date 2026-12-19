@@ -16,7 +16,7 @@ const SHOW: { key: LogShow; label: string; title: string }[] = [
   { key: 'failed', label: 'Failed', title: 'Failed checks only' },
 ]
 
-const MEMBER_TITLE: Record<string, string> = { analyst: 'Analyst', developer: 'Developer', reviewer: 'Reviewer', tpm: 'Technical Product Manager' }
+const MEMBER_TITLE: Record<string, string> = { analyst: 'Analyst', developer: 'Developer', reviewer: 'Reviewer', release: 'Release Manager', tpm: 'Technical Product Manager' }
 
 function formatWhen(iso: string | null): string {
   if (!iso) return 'unknown time'

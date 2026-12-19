@@ -35,9 +35,14 @@ through new issues the way a small delivery team would:
 
 You stay in charge of the two steps that matter: approving a plan (reply `/approve`)
 and merging the pull request. Either one can be handed to the squad instead.
-**Release Manager** and **Tester** are on the way. The **Technical Product Manager** oversees
-the squad; for now it raises tickets, avoids duplicates and answers `@tpm` questions about what
-changed and why.
+4. **Release Manager** owns pipelines and delivery. It learns how each repository deploys,
+   follows every merge to staging and posts the link, and releases to production when you reply
+   `/release` (or on its own, if you bypass that step). Feedback in staging goes to the analyst,
+   and fixes come back as follow-up PRs on the same issue.
+
+The **Technical Product Manager** oversees the squad: for now it raises every ticket, avoids
+duplicates, keeps the squad's knowledge in `.delivery-squad/squad-knowledge.md` and answers `@tpm`
+questions about what changed and why. A **Tester** is on the way.
 
 - **It keeps PRs moving.** The developer watches CI: it fixes a PR's own failures, and when
   the same check breaks across PRs it asks the **Technical Product Manager** for one
@@ -46,7 +51,7 @@ changed and why.
   updates the user stories and is made in the same PR; anything bigger gets offered as a new
   ticket by the Technical Product Manager, the only worker that raises tickets.
 - **Talk to it.** Mention `@analyst` on an issue, `@developer` on an issue or its pull
-  request, `@reviewer` on a pull request, or `@tpm` anywhere, and that worker answers in a
+  request, `@reviewer` on a pull request, `@release` on an issue, or `@tpm` anywhere, and that worker answers in a
   comment.
 - **Share the work.** Turn on the `Delivery Squad` label filter so the squad only
   takes the issues you hand it, leaving the rest to people or other agents.

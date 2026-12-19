@@ -1,5 +1,5 @@
-"""One tick of an assembly line: the analyst's poll, the developer's, the reviewer's, then the
-technical product manager's.
+"""One tick of an assembly line: the analyst's poll, the developer's, the reviewer's, the release
+manager's, then the technical product manager's.
 
 A Kiro Crew script cron (no model turn). The job message carries each persona's
 own message, the JSON each persona script reads:
@@ -43,6 +43,7 @@ PARTS = (
     ("analyst", _load("gh_analyst")),
     ("developer", _load("gh_developer")),
     ("reviewer", _load("gh_reviewer")),
+    ("release", _load("gh_release")),
     # Last, so a ticket another worker asked for in this tick is raised in the same tick.
     ("tpm", _load("gh_tpm")),
 )

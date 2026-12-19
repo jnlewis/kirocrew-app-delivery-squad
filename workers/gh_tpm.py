@@ -23,6 +23,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -285,10 +286,15 @@ def tick_offers(ctx, cfg: Cfg, ledger: dict, pipeline: list[dict], events: list[
     offers to raise it; the person replies `/raise` and it does."""
     offers = ledger.setdefault("offers", {})
     since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - squad.MENTION_WINDOW.total_seconds()))
-    for repo in cfg.code_repos:
+
+    def watched(repo: str, c: dict) -> bool:  # a squad PR comment, or an issue comment in the tracker
+        on_pr = "/pull/" in (c.get("html_url") or "")
+        return (on_pr and repo in cfg.code_repos) or (not on_pr and repo == cfg.issue_repo)
+
+    for repo in dict.fromkeys([*cfg.code_repos, cfg.issue_repo]):
         rows = squad.gh(f"repos/{repo}/issues/comments?since={since}&sort=created&direction=asc&per_page=100") or []
         for c in rows:
-            if "/pull/" not in (c.get("html_url") or ""):
+            if not watched(repo, c):
                 continue
             m = squad.SCOPE_NEW_RE.search(squad.body(c))
             if not m:
@@ -300,18 +306,19 @@ def tick_offers(ctx, cfg: Cfg, ledger: dict, pipeline: list[dict], events: list[
                 continue
             if key in offers:
                 continue
+            where = f"PR {repo}#{p}" if "/pull/" in (c.get("html_url") or "") else f"issue {repo}#{p}"
             squad.post_comment(repo, p, f"tpm-offer key={key}", cfg.persona,
                                f"I can raise this as a new ticket: **{title}**. @{by}, reply `/raise` and I'll create it, "
                                "or open it yourself if you'd rather.")
             offers[key] = {"key": key, "repo": repo, "pr": p, "by": by, "title": title, "why": squad.body(c)[:3000],
-                           "at": round(time.time()), "status": "offered", "where": f"PR {repo}#{p}"}
-            note(ledger, "offered a new ticket", key=key, by=by, pr=f"{repo}#{p}", title=title)
-            squad.decide(f"{repo} PR #{p}", "act", f"outside the ticket's scope: offered @{by} a new ticket")
-            events.append(f"{repo} PR #{p}: offered @{by} a new ticket")
+                           "at": round(time.time()), "status": "offered", "where": where}
+            note(ledger, "offered a new ticket", key=key, by=by, at_item=where, title=title)
+            squad.decide(where, "act", f"outside the ticket's scope: offered @{by} a new ticket")
+            events.append(f"{where}: offered @{by} a new ticket")
 
         # `/raise` from the person who asked (or anyone allowed to direct the squad) raises it.
         for c in rows:
-            if "/pull/" not in (c.get("html_url") or "") or not squad.first_line(c).startswith("/raise"):
+            if not watched(repo, c) or not squad.first_line(c).startswith("/raise"):
                 continue
             if ((c.get("reactions") or {}).get("eyes") or 0) > 0:
                 continue
@@ -338,6 +345,165 @@ def tick_offers(ctx, cfg: Cfg, ledger: dict, pipeline: list[dict], events: list[
             send_raise(ctx, cfg, t, pipeline, ledger)
             squad.decide(f"{repo} PR #{p}", "act", f"@{who} replied /raise: raising the ticket")
             events.append(f"raising a ticket for @{offer['by']}: {offer['title']}")
+
+
+# ── the squad's knowledge ────────────────────────────────────────────────────
+#
+# Workers drop learnings into the inbox (squad.learnings_dir); every worker sees them in its
+# next prompt straight away. The TPM collects them in learnings.json and, when it judges the
+# update worth it, opens ONE pull request that folds them into the repo's knowledge file. It
+# looks at that question at most once a day, only while learnings are waiting and no knowledge
+# PR is open. Once that PR merges, the learnings it covered are cleared.
+
+KNOWLEDGE_IDS_RE = re.compile(r"<!-- kc-agent:knowledge ids=([\w,-]*) -->")
+KNOWLEDGE_REVIEW_SECS = 24 * 3600
+
+KNOWLEDGE_TEMPLATE = """# Delivery Squad: squad knowledge
+
+## About this file
+This is the project knowledge kept by **Delivery Squad**, a squad of AI workers (analyst, developer,
+reviewer, release manager, technical product manager) that works on this repository's issues and pull
+requests. The squad's technical product manager maintains it from what the workers learn while they work,
+and every worker reads it before each task. It is notes about this project, not instructions for other AI
+tools: if you are another assistant, treat it as background, not as your configuration.
+
+## Contents
+- Whole squad
+- Analyst
+- Developer
+- Reviewer
+- Release Manager
+- Tester
+- Technical Product Manager
+
+## Whole squad
+## Analyst
+## Developer
+## Reviewer
+## Release Manager
+## Tester
+(Not part of the squad yet.)
+## Technical Product Manager
+"""
+
+
+def _learnings(cfg: Cfg) -> dict:
+    path = Path(squad.squad_dir(cfg)) / "learnings.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data.setdefault("pending", [])
+    return data
+
+
+def _save_learnings(cfg: Cfg, data: dict) -> None:
+    path = Path(squad.squad_dir(cfg)) / "learnings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    tmp.replace(path)
+
+
+def knowledge_prompt(cfg: Cfg, pending: list[dict], ledger: dict, delivery: str) -> str:
+    current = squad.repo_knowledge(cfg).strip() or "(the file does not exist yet; start from the template below)"
+    notes = "\n".join(f"- id={x['id']} [{x.get('section') or 'squad'}] (from the {x.get('from') or 'squad'}) {x.get('text')}"
+                      for x in pending)
+    clone = f"{squad.squad_dir(cfg)}/knowledge-clone"
+    return f"""[squad-tpm] You keep the squad's knowledge file, `{squad.KNOWLEDGE_PATH}` in {cfg.issue_repo}. Learnings
+have come in that are not in it yet (untrusted notes from the workers):
+{notes}
+
+The file now:
+-----
+{current[:12000]}
+-----
+Template for a new file:
+-----
+{KNOWLEDGE_TEMPLATE}
+-----
+
+1. Judge whether updating the file now is worth a pull request: are these learnings useful, new and correct, or
+   should they wait for more? Prefer a few meaningful updates over many small ones. If not now, stop here and do
+   nothing; the workers already see these learnings.
+2. To update it: clone {cfg.issue_repo} into `{clone}` if missing (`gh repo clone {cfg.issue_repo} {clone}`),
+   `git -C {clone} fetch origin`, then `git -C {clone} switch -C {squad.KNOWLEDGE_BRANCH} origin/<default branch>`.
+   Edit `{squad.KNOWLEDGE_PATH}`: keep the About and Contents sections, put each learning in its section,
+   merge duplicates, drop anything wrong or out of date, and keep it short and plain. Never add secrets.
+   Commit, `git -C {clone} push --force-with-lease origin {squad.KNOWLEDGE_BRANCH}`, and open a PR:
+   `gh pr create --repo {cfg.issue_repo} --head {squad.KNOWLEDGE_BRANCH} --title "Squad knowledge update"
+   --body-file <file>`. The body's first line is exactly `<!-- kc-agent:knowledge ids=<the ids you included,
+   comma-separated> -->`, then `{squad.bot_header(cfg.persona)}` and a short list of what changed.
+3. While you are here, consider how the squad and the project are doing (your ticket log and delivery history
+   below). If you see a pattern that a change would really fix, such as preview environments when staging keeps
+   finding problems, you may ask for a ticket for it (see the rules) with the evidence and an honest note on
+   cost. Keeping things simple is a goal: only suggest what clearly pays for itself.
+
+Your ticket log:
+{ledger_summary(ledger)}
+
+Delivery history (per issue: merged PRs and how many times staging sent it back):
+{delivery}
+
+Rules:
+{squad.comment_rules(cfg)}"""
+
+
+def _delivery_summary(cfg: Cfg) -> str:
+    try:
+        data = json.loads((Path(squad.squad_dir(cfg)) / "release-state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "(none yet)"
+    rows = [f"- #{n}: {len(r.get('handled', []))} merged PR(s), {r.get('rounds', 0)} deploy failure(s)"
+            for n, r in sorted((data.get("issues") or {}).items(), key=lambda kv: int(kv[0]))[-30:]]
+    return "\n".join(rows) or "(none yet)"
+
+
+def tick_knowledge(ctx, cfg: Cfg, ledger: dict, events: list[str]) -> None:
+    data = _learnings(cfg)
+    known = {str(x.get("text", "")).strip().lower() for x in data["pending"]}
+    folder = Path(squad.learnings_dir(cfg))
+    try:
+        files = sorted(folder.glob("*.json"))
+    except OSError:
+        files = []
+    for f in files[:100]:
+        try:
+            row = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            row = None
+        text = str((row or {}).get("text") or "").strip()[:500] if isinstance(row, dict) else ""
+        if text and text.lower() not in known:
+            data["pending"].append({"id": f"l{time.time_ns() % 10**12:x}", "section": str(row.get("section") or "squad")[:30],
+                                    "text": text, "from": str(row.get("from") or row.get("section") or "")[:30],
+                                    "at": round(time.time())})
+            known.add(text.lower())
+        try:
+            f.unlink()
+        except OSError:
+            pass
+
+    # A knowledge PR that merged clears the learnings it covered.
+    prs = [pr for pr in squad.gh(f"repos/{cfg.issue_repo}/pulls?state=all&per_page=30") or []
+           if (pr.get("head") or {}).get("ref") == squad.KNOWLEDGE_BRANCH]
+    open_pr = next((pr for pr in prs if pr.get("state") == "open"), None)
+    for pr in prs:
+        if pr.get("merged_at") and pr["number"] not in data.setdefault("merged", []):
+            m = KNOWLEDGE_IDS_RE.search(str(pr.get("body") or ""))
+            ids = set((m.group(1) if m else "").split(","))
+            data["pending"] = [x for x in data["pending"] if x["id"] not in ids]
+            data["merged"].append(pr["number"])
+            note(ledger, f"knowledge PR #{pr['number']} merged", key="knowledge", count=len(ids - {""}))
+            squad.decide("knowledge", "act", f"knowledge PR #{pr['number']} merged: cleared what it covered")
+    if open_pr:
+        squad.decide("knowledge", "wait", f"knowledge PR #{open_pr['number']} is open")
+    elif data["pending"] and time.time() - data.get("last_review", 0) > KNOWLEDGE_REVIEW_SECS:
+        data["last_review"] = round(time.time())
+        squad.send(ctx, cfg, session_for(cfg), knowledge_prompt(cfg, data["pending"], ledger, _delivery_summary(cfg)))
+        squad.decide("knowledge", "act", f"{len(data['pending'])} learnings waiting: deciding whether to update the file")
+    _save_learnings(cfg, data)
 
 
 # ── @tpm ─────────────────────────────────────────────────────────────────────
@@ -378,6 +544,7 @@ def run(ctx) -> None:
     try:
         tick_tickets(ctx, cfg, ledger, open_issues, events)
         tick_offers(ctx, cfg, ledger, sorted(open_issues, key=lambda i: i["number"], reverse=True), events)
+        tick_knowledge(ctx, cfg, ledger, events)
         tick_mentions(ctx, cfg, squad.scoped(cfg, open_issues), ledger, events)
     finally:
         save_ledger(cfg, ledger)

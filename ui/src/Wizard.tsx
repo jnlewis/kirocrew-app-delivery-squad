@@ -13,6 +13,7 @@ const STEERING_HINT: Record<Role, string> = {
   developer: 'e.g. This is a Next.js app using pnpm. Put API handlers in app/api. Run pnpm test before opening a PR.',
   reviewer: 'e.g. Focus on security and accessibility. Our style guide is docs/STYLE.md.',
   tpm: 'e.g. Our roadmap is in docs/ROADMAP.md. Keep tickets short and link the PRs they affect.',
+  release: 'e.g. Staging is https://staging.example.com. Production deploys run from the deploy-prod workflow.',
 }
 const SHARED_STEERING_HINT = 'e.g. A Next.js monorepo for a café ordering app. Product docs are in docs/. Write in plain English for non-technical staff.'
 const SHARED_GUARDRAIL_HINT = 'e.g. Never touch the infra/ folder\nKeep each change small and focused'
@@ -21,6 +22,7 @@ const GUARDRAIL_HINT: Record<Role, string> = {
   developer: 'e.g. Do not add new dependencies without saying why\nNever edit the database migrations folder',
   reviewer: 'e.g. Reject PRs without tests for new logic',
   tpm: 'e.g. Never mark a ticket high priority unless it blocks other work',
+  release: 'e.g. Never release on a Friday afternoon',
 }
 
 interface EngineerDraft {
@@ -107,6 +109,7 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
   const [bypass, setBypass] = useState<Record<GateKey, boolean>>({
     auto_build: editing?.auto_build ?? false,
     auto_merge: editing?.auto_merge ?? false,
+    auto_release: editing?.auto_release ?? false,
   })
   const [name, setName] = useState(editing?.name ?? '')
   const [nameTouched, setNameTouched] = useState(!!editing)
@@ -183,9 +186,11 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
         guardrails: shared.guardrails.split('\n').map((g) => g.trim()).filter(Boolean),
         auto_build: bypass.auto_build,
         auto_merge: bypass.auto_merge,
+        auto_release: bypass.auto_release,
         analyst: fromDraft('analyst', engineers.analyst),
         developer: fromDraft('developer', engineers.developer),
         reviewer: fromDraft('reviewer', engineers.reviewer),
+        release: fromDraft('release', engineers.release),
         tpm: fromDraft('tpm', engineers.tpm),
       })
     } catch (e) {
@@ -384,6 +389,7 @@ export default function Wizard({ editing, allLines, defaults, repos, reposLoadin
               <dt>Workspace</dt><dd><code>{workspace.trim() || `${defaults.workspace_root}/<squad id>`}</code></dd>
               <dt>Approval</dt><dd>{bypass.auto_build ? 'Bypassed: the developer builds without waiting' : 'A person replies /approve to each plan'}</dd>
               <dt>Merge</dt><dd>{bypass.auto_merge ? 'Bypassed: the reviewer merges what it approves' : 'A person merges each approved PR'}</dd>
+              <dt>Release</dt><dd>{bypass.auto_release ? 'Bypassed: the release manager releases from staging on its own' : 'A person replies /release once it is in staging'}</dd>
               <dt>Who can direct it</dt><dd>{ACCESS_SUMMARY[access]}{access === 'list' && allowed.map((l) => <code key={l}>{l}</code>)}</dd>
               <dt>All workers</dt><dd>{steeringSummary(shared.steering, shared.guardrails)}</dd>
               {ROLES.map((role) => {

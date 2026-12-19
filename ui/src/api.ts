@@ -2,8 +2,8 @@ import type { AppApi } from '@kirocrew/app-sdk'
 
 const BASE = '/api/apps/delivery-squad'
 
-export type Role = 'analyst' | 'developer' | 'reviewer' | 'tpm'
-export const ROLES: Role[] = ['analyst', 'developer', 'reviewer', 'tpm']
+export type Role = 'analyst' | 'developer' | 'reviewer' | 'release' | 'tpm'
+export const ROLES: Role[] = ['analyst', 'developer', 'reviewer', 'release', 'tpm']
 export type LineStatus = 'stopped' | 'running' | 'auto_paused'
 export type Access = 'owners' | 'anyone' | 'list'
 
@@ -45,9 +45,11 @@ export interface LineFields {
   guardrails: string[]
   auto_build: boolean
   auto_merge: boolean
+  auto_release: boolean
   analyst: Engineer
   developer: Engineer
   reviewer: Engineer
+  release: Engineer
   tpm: Engineer
 }
 

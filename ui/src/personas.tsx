@@ -52,9 +52,12 @@ export const FLOW: PersonaMeta[] = [
   },
   {
     key: 'release',
+    role: 'release',
     title: 'Release Manager',
     icon: <Rocket size={16} />,
-    description: 'Deploys the application to staging or production.',
+    description: 'Owns pipelines and delivery. It learns how each repository deploys, follows every merge to staging and posts the link, sends a failed deploy back to the developer, and releases to production on /release.',
+    handoff: 'agent: in-staging',
+    mention: { handle: '@release', where: 'an issue comment' },
   },
   {
     key: 'tester',
@@ -75,7 +78,7 @@ export const FLOW: PersonaMeta[] = [
 ]
 
 /** A step a person takes; the squad waits for it. */
-export type GateKey = 'auto_build' | 'auto_merge'
+export type GateKey = 'auto_build' | 'auto_merge' | 'auto_release'
 
 export interface GateMeta {
   key: GateKey
@@ -127,8 +130,19 @@ export const WIZARD_FLOW: WizardItem[] = [
     },
     next: { text: 'then' },
   },
-  { kind: 'persona', meta: persona('release'), step: 4, next: { text: 'then' } },
-  { kind: 'persona', meta: persona('tester'), step: 5 },
+  { kind: 'persona', meta: persona('release'), step: 4, next: { text: 'deploys the merge to staging and posts the link with', label: 'agent: in-staging' } },
+  { kind: 'persona', meta: persona('tester'), step: 5, next: { text: 'then' } },
+  {
+    kind: 'gate',
+    meta: {
+      key: 'auto_release',
+      title: 'Human releases',
+      icon: <UserCheck size={16} />,
+      description: 'Someone the Security setting allows checks it in staging and replies /release on the issue. The release manager then releases it to production and closes the issue.',
+      bypassLabel: 'Bypass: release from staging automatically when CI on the default branch is green and no high-priority ticket is open',
+      bypassedDescription: 'Skipped. The release manager releases each issue from staging on its own, unless someone has commented on it there. Until the Tester joins, nobody checks staging first.',
+    },
+  },
   { kind: 'persona', meta: persona('tpm') },
 ]
 

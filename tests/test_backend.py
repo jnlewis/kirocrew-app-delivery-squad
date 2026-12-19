@@ -134,7 +134,7 @@ def test_message_matches_all_three_scripts():
         "name": "Atlas", "approvers": "ignored", "steering": "Use pnpm.", "guardrails": "- No new deps\n\nKeep tests green"}))
     fields = {"id": "al-00000000", **fields}
     msg = json.loads(script_message(fields))
-    assert set(msg) == {"analyst", "developer", "reviewer", "tpm"}
+    assert set(msg) == {"analyst", "developer", "reviewer", "release", "tpm"}
     an, dev, rev = _load("gh_analyst"), _load("gh_developer"), _load("gh_reviewer")
 
     a = an.Cfg(json.dumps(msg["analyst"]))
@@ -148,7 +148,7 @@ def test_message_matches_all_three_scripts():
     assert d.access == "list" and d.allowlist == {"me", "you"} and d.guardrails == ["No new deps", "Keep tests green"]
     plan = dev.plan_prompt(d, 7, "Add login")
     assert "gh issue view 7 --repo me/tracker" in plan and "Use pnpm." in plan and "kc-agent:stories" in plan
-    assert "Closes me/tracker#7" in dev.build_prompt(d, 7)
+    assert "Part of me/tracker#7" in dev.build_prompt(d, 7) and "Closes me/tracker" not in dev.build_prompt(d, 7)
     assert "--repo me/web" in dev.review_reply_prompt(d, "me/web", 7, 3, 1)
 
     r = rev.Cfg(json.dumps(msg["reviewer"]))
@@ -233,7 +233,7 @@ def test_tick_runs_reviewer_when_builder_fails(monkeypatch):
 
 def test_tick_loads_real_scripts():
     from workers import line_tick
-    assert [role for role, _ in line_tick.PARTS] == ["analyst", "developer", "reviewer", "tpm"]
+    assert [role for role, _ in line_tick.PARTS] == ["analyst", "developer", "reviewer", "release", "tpm"]
     assert all(callable(m.run) for _, m in line_tick.PARTS)
 
 
@@ -252,7 +252,7 @@ def test_one_job_per_line_start_stop(ctx):
     job = ctx.cron.jobs[0]
     assert job.script == "workers/line_tick.py:run"
     assert job.kw["timeout"] + 5 <= job.kw["timeout_secs"]
-    assert set(json.loads(job.message)) == {"analyst", "developer", "reviewer", "tpm"}
+    assert set(json.loads(job.message)) == {"analyst", "developer", "reviewer", "release", "tpm"}
 
     state = run(r.stop({"id": a}))
     assert state["lines"][0]["status"] == "stopped" and state["lines"][0]["running"] is False
@@ -361,6 +361,8 @@ class FakeGitHub:
         path = args[-1]
         if path.endswith("/labels?per_page=100"):
             return []
+        if "/contents/" in path and path not in self.readable:
+            raise RuntimeError(f"gh api {path} failed: HTTP 404: Not Found")
         if "/check-runs" in path:
             ref = urllib.parse.unquote(path.split("/commits/")[1].split("/check-runs")[0])
             runs = self.checks.get(ref, [])
@@ -574,6 +576,7 @@ def test_task_counts_follow_labels(monkeypatch):
         "analyst": {"active": 2, "waiting": 0},
         "developer": {"active": 2, "waiting": 1},
         "reviewer": {"active": 1, "waiting": 1},
+        "release": {"active": 0, "waiting": 0},
         "tpm": {"active": 0, "waiting": 0},
     }
 
@@ -1069,7 +1072,7 @@ def test_repo_list_includes_org_and_collaborator_repos_and_skips_archived(monkey
 
 def test_no_member_has_a_preset_model():
     from backend.config import ROLES, default_engineer
-    assert {r: default_engineer(r)["model"] for r in ROLES} == {"analyst": "", "developer": "", "reviewer": "", "tpm": ""}
+    assert {r: default_engineer(r)["model"] for r in ROLES} == {"analyst": "", "developer": "", "reviewer": "", "release": "", "tpm": ""}
 
 
 # ── readable errors and "View error" ─────────────────────────────────────────
@@ -2215,7 +2218,7 @@ def test_out_of_scope_requests_get_a_ticket_offer_and_raise_on_reply(monkeypatch
     monkeypatch.setattr(tpm.squad, "gh", gh)
     with pytest.raises(Report) as rep:
         tpm.run(ctx)
-    assert "me/api PR #3: offered @maint a new ticket" in rep.value.message
+    assert "PR me/api#3: offered @maint a new ticket" in rep.value.message
     offer = next(w[2]["body"] for w in fake.writes if w[1] == "repos/me/api/issues/3/comments")
     assert offer.startswith("<!-- kc-agent:tpm-offer key=author-profiles -->") and "reply `/raise`" in offer
     with pytest.raises(Skip):
@@ -2338,3 +2341,248 @@ def test_an_in_scope_change_starts_the_review_rounds_again(monkeypatch):
     with pytest.raises(Report) as rep:
         rev.run(ctx)
     assert "review rounds used up" in rep.value.message
+
+
+# ── the roster and the squad's knowledge in every prompt ─────────────────────
+
+
+def test_every_prompt_starts_with_the_squad_and_its_knowledge(monkeypatch, tmp_path):
+    import base64
+    from kiro_crew.cron_script import Report
+    fields = validate_line(line(auto_merge=True))
+    msg = json.loads(script_message({"id": "al-00000040", **fields}))
+    part = {**msg["analyst"], "issue_repo": "me/tracker", "code_repos": ["me/api"], "workspace": str(tmp_path), "folder": "tracker"}
+    fake = FakeGitHub([_issue(1)])
+    fake.readable = {"repos/me/tracker/contents/.delivery-squad/squad-knowledge.md":
+                     {"encoding": "base64", "content": base64.b64encode(b"## Developer\nRun pnpm test.").decode()}}
+    an = _load("gh_analyst")
+    monkeypatch.setattr(an.squad, "gh", fake)
+    inbox = tmp_path / ".delivery-squad" / "learnings-inbox"
+    inbox.mkdir(parents=True)
+    (inbox / "a.json").write_text(json.dumps({"section": "release", "text": "Staging is dev.example.com"}))
+    ctx = SessionCtx(json.dumps(part))
+    with pytest.raises(Report):
+        an.run(ctx)
+    prompt = ctx.sent[-1][1]
+    assert prompt.startswith("The squad you work in (Delivery Squad, on me/tracker):")
+    assert "- Analyst (you) @analyst" in prompt and "- Release Manager @release" in prompt and "- Tester:" in prompt
+    assert "the ONLY worker that raises tickets" in prompt
+    assert "the reviewer merges what it approves (bypassed)" in prompt and "replies `/release`" in prompt
+    assert "Run pnpm test." in prompt and "[release] Staging is dev.example.com" in prompt
+    assert prompt.index("Run pnpm test.") < prompt.index("[squad-analyst]")
+    assert "learnings-inbox/" in prompt and "Never put secrets" in prompt
+
+
+# ── release manager ──────────────────────────────────────────────────────────
+
+
+def _merged(n, issue, sha, repo="me/api"):
+    return {"number": n, "head": {"ref": f"agent/issue-{issue}", "sha": "x"}, "merged_at": "2026-12-19T00:00:00Z",
+            "merge_commit_sha": sha, "labels": [], "user": {"login": "me"}}
+
+
+def _release(monkeypatch, tmp_path, issues, closed=(), open_prs=(), pipelines=None, checks=None, comments=None, **extra):
+    fake = FakeGitHub(list(issues), comments or {})
+    fake.checks = checks or {}
+    orig = fake.__call__
+    rel = _load("gh_release")
+
+    def gh(*args, data=None):
+        path = args[-1]
+        if "/pulls?state=closed" in path:
+            return list(closed)
+        if "/pulls?state=open" in path:
+            return list(open_prs)
+        return orig(*args, data=data)
+
+    monkeypatch.setattr(rel.squad, "gh", gh)
+    if pipelines is not None:
+        d = tmp_path / ".delivery-squad"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "pipelines.json").write_text(json.dumps(pipelines))
+    msg = {"issue_repo": "me/tracker", "code_repos": ["me/api"], "workspace": str(tmp_path), "access": "list",
+           "allowlist": ["maint"], **extra}
+    return rel, SessionCtx(json.dumps(msg)), fake
+
+
+PIPE = {"me/api": {"has_pipeline": True, "staging": {"check": "Deploy dev", "environment": None, "url": "https://dev.example.com"},
+                   "production": {"how": "workflow_dispatch", "workflow": "deploy-prod.yml", "url": "https://example.com"}}}
+
+
+def test_the_release_manager_learns_each_pipeline_first(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Skip
+    rel, ctx, fake = _release(monkeypatch, tmp_path, [_issue(9, ["agent: pr-open"])], closed=[_merged(3, 9, "m1")])
+    with pytest.raises(Skip):
+        rel.run(ctx)
+    slot, prompt = ctx.sent[-1]
+    assert slot == "tracker-release" and "pipelines.json" in prompt and '"has_pipeline"' in prompt
+    assert "run no deploys" in prompt
+    with pytest.raises(Skip):
+        rel.run(ctx)
+    assert len(ctx.sent) == 1  # not asked again within the hour
+
+
+def test_a_merge_is_followed_to_staging(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Report, Skip
+    rel, ctx, fake = _release(monkeypatch, tmp_path, [_issue(9, ["agent: pr-open"])], closed=[_merged(3, 9, "m1")],
+                              pipelines=PIPE, checks={"m1": [{"id": 1, "name": "Deploy dev", "status": "in_progress"}]})
+    with pytest.raises(Skip):
+        rel.run(ctx)  # starts watching
+    with pytest.raises(Skip):
+        rel.run(ctx)  # still deploying
+    fake.checks["m1"] = [{"id": 2, "name": "Deploy dev", "status": "completed", "conclusion": "success"}]
+    with pytest.raises(Report) as rep:
+        rel.run(ctx)
+    assert "#9 deployed to staging" in rep.value.message
+    assert ("POST", "repos/me/tracker/issues/9/labels", {"labels": ["agent: in-staging"]}) in fake.writes
+    note = next(w[2]["body"] for w in fake.writes if w[1] == "repos/me/tracker/issues/9/comments")
+    assert note.startswith("<!-- kc-agent:staged -->") and "https://dev.example.com" in note and "`/release`" in note
+
+
+def test_a_failed_staging_deploy_is_investigated(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Report
+    bad = [{"id": 1, "name": "Deploy dev", "status": "completed", "conclusion": "failure", "html_url": "https://ci/run/1"}]
+    rel, ctx, fake = _release(monkeypatch, tmp_path, [_issue(9, ["agent: pr-open"])], closed=[_merged(3, 9, "m1")],
+                              pipelines=PIPE, checks={"m1": bad})
+    try:
+        rel.run(ctx)
+    except Exception:
+        pass
+    with pytest.raises(Report) as rep:
+        rel.run(ctx)
+    assert "#9 deploy to staging failed, investigating" in rep.value.message
+    prompt = ctx.sent[-1][1]
+    assert "https://ci/run/1" in prompt and "<!-- kc-agent:deploy-fix -->" in prompt
+    assert '--add-label "agent: ready-for-dev"' in prompt and "ask the technical product manager" in prompt.lower()
+
+
+def test_without_a_pipeline_the_issue_closes_and_the_tpm_is_asked(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Report
+    rel, ctx, fake = _release(monkeypatch, tmp_path, [_issue(9, ["agent: pr-open"])], closed=[_merged(3, 9, "m1")],
+                              pipelines={"me/api": {"has_pipeline": False}})
+    with pytest.raises(Report) as rep:
+        rel.run(ctx)
+    assert "#9 merged; no pipeline, closed" in rep.value.message
+    assert ("PATCH", "repos/me/tracker/issues/9", {"state": "closed", "state_reason": "completed"}) in fake.writes
+    [req] = [json.loads(f.read_text()) for f in (tmp_path / ".delivery-squad" / "tpm-inbox").glob("*.json")]
+    assert req["key"] == "pipeline:me/api" and req["from"] == "release"
+
+
+def test_release_waits_for_an_allowed_release_and_closes_once_live(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Report, Skip
+    staged = _comment(1, 9, "<!-- kc-agent:staged -->\nstaged", at="2026-12-19T01:00:00Z")
+    stranger = _comment(2, 9, "/release", author="stranger", at="2026-12-19T02:00:00Z")
+    issue = _issue(9, ["agent: in-staging"], comments=2)
+    rel, ctx, fake = _release(monkeypatch, tmp_path, [issue], closed=[_merged(3, 9, "m1")], pipelines=PIPE,
+                              comments={9: [staged, stranger]})
+    with pytest.raises(Skip):
+        rel.run(ctx)
+    fake.comments[9].append(_comment(3, 9, "/release", author="maint", at="2026-12-19T03:00:00Z"))
+    with pytest.raises(Report) as rep:
+        rel.run(ctx)
+    assert "#9 releasing to production" in rep.value.message
+    assert ("POST", "repos/me/tracker/issues/9/labels", {"labels": ["agent: releasing"]}) in fake.writes
+    prompt = ctx.sent[-1][1]
+    assert "deploy-prod.yml" in prompt and "`m1`" in prompt and "<!-- kc-agent:released -->" in prompt
+
+    issue["labels"] = [{"name": "agent: releasing"}]
+    issue["comments"] = 4
+    fake.comments[9].append(_comment(4, 9, "<!-- kc-agent:released -->\nlive", at="2099-01-01T00:00:00Z"))
+    with pytest.raises(Report) as rep:
+        rel.run(ctx)
+    assert "#9 released to production" in rep.value.message
+    assert ("POST", "repos/me/tracker/issues/9/labels", {"labels": ["agent: released"]}) in fake.writes
+    assert ("PATCH", "repos/me/tracker/issues/9", {"state": "closed", "state_reason": "completed"}) in fake.writes
+
+
+def test_a_failed_release_goes_back_to_staging(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Report
+    issue = _issue(9, ["agent: releasing"], comments=1)
+    rel, ctx, fake = _release(monkeypatch, tmp_path, [issue], pipelines=PIPE,
+                              comments={9: [_comment(1, 9, "<!-- kc-agent:release-failed -->\nno", at="2099-01-01T00:00:00Z")]})
+    with pytest.raises(Report) as rep:
+        rel.run(ctx)
+    assert "#9 release failed, back in staging" in rep.value.message
+
+
+def test_bypassed_release_waits_for_green_main_and_no_urgent_ticket(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Report, Skip
+    staged = _comment(1, 9, "<!-- kc-agent:staged -->\nstaged", at="2026-12-19T01:00:00Z")
+    issues = [_issue(9, ["agent: in-staging"], comments=1), _issue(12, ["priority: high"])]
+    rel, ctx, fake = _release(monkeypatch, tmp_path, issues, pipelines=PIPE, checks={"main": ["build"]},
+                              comments={9: [staged]}, auto_release=True)
+    with pytest.raises(Skip):
+        rel.run(ctx)  # main is red
+    fake.checks = {}
+    with pytest.raises(Skip):
+        rel.run(ctx)  # #12 is urgent
+    fake.issues = fake.issues[:1]
+    with pytest.raises(Report) as rep:
+        rel.run(ctx)
+    assert "#9 releasing to production" in rep.value.message and "the release step is bypassed" in ctx.sent[-1][1]
+
+
+def test_follow_up_prs_use_a_numbered_branch():
+    from workers import squad_common as squad
+    assert squad.BRANCH_RE.match("agent/issue-9-2").group(1) == "9" and not squad.BRANCH_RE.match("agent/issue-9x")
+    dev = _load("gh_developer")
+    d = dev.Cfg(json.dumps({"issue_repo": "me/tracker", "code_repos": ["me/api"]}))
+    text = dev.build_prompt(d, 9)
+    assert "`agent/issue-9-2`" in text and "Part of me/tracker#9" in text and "<!-- kc-agent:deploy-fix -->" in dev.plan_prompt(d, 9, "x")
+    fake = FakeGitHub([], prs=[_squad_pr(44, 9, "s")])
+    fake.prs[0]["head"]["ref"] = "agent/issue-9-2"
+    dev.squad.gh = fake
+    assert dev.open_agent_pr(d, 9) == ("me/api", 44)
+
+
+def test_feedback_in_staging_goes_to_the_analyst_once(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Report, Skip
+    staged = _comment(1, 9, "<!-- kc-agent:staged -->\nstaged", at="2026-12-19T01:00:00Z")
+    bug = _comment(2, 9, "The gallery shows the oldest projects first on staging.", author="maint", at="2026-12-19T02:00:00Z")
+    skipped = [_comment(3, 9, "/release", author="maint", at="2026-12-19T03:00:00Z"),
+               _comment(4, 9, "please change it", author="stranger", at="2026-12-19T04:00:00Z")]
+    fake = FakeGitHub([_issue(9, ["agent: in-staging"], comments=4)], {9: [staged, bug, *skipped]})
+    an = _load("gh_analyst")
+    monkeypatch.setattr(an.squad, "gh", fake)
+    ctx = SessionCtx(json.dumps({"issue_repo": "me/tracker", "code_repos": ["me/api"], "workspace": str(tmp_path),
+                                 "access": "list", "allowlist": ["maint"]}))
+    with pytest.raises(Report) as rep:
+        an.run(ctx)
+    assert "#9 feedback in staging from @maint, checking it" in rep.value.message
+    prompt = ctx.sent[-1][1]
+    assert "oldest projects first" in prompt and "<!-- kc-agent:staging-fix -->" in prompt
+    assert '--remove-label "agent: in-staging" --add-label "agent: ready-for-dev"' in prompt
+    assert "kc-agent:scope-new key=" in prompt
+    bug["reactions"] = {"eyes": 1}
+    with pytest.raises(Skip):
+        an.run(ctx)
+
+
+def test_the_tpm_collects_learnings_and_proposes_one_knowledge_pr(monkeypatch, tmp_path):
+    from kiro_crew.cron_script import Skip
+    tpm, ctx, fake = _tpm(monkeypatch, tmp_path)
+    inbox = tmp_path / ".delivery-squad" / "learnings-inbox"
+    inbox.mkdir(parents=True)
+    for i, text in enumerate(["Run pnpm test before a PR.", "run pnpm test before a PR.", "Staging is dev.example.com"]):
+        (inbox / f"{i}.json").write_text(json.dumps({"section": "developer", "text": text}))
+    with pytest.raises(Skip):
+        tpm.run(ctx)
+    data = json.loads((tmp_path / ".delivery-squad" / "learnings.json").read_text())
+    assert [x["text"] for x in data["pending"]] == ["Run pnpm test before a PR.", "Staging is dev.example.com"]
+    assert not list(inbox.glob("*.json"))
+    prompt = ctx.sent[-1][1]
+    assert "Judge whether updating the file now is worth a pull request" in prompt and "## About this file" in prompt
+    assert "kc-agent:knowledge ids=" in prompt and "preview environments" in prompt and "honest note on" in prompt
+    with pytest.raises(Skip):
+        tpm.run(ctx)
+    assert len(ctx.sent) == 1  # at most once a day
+
+    ids = ",".join(x["id"] for x in data["pending"][:1])
+    orig = fake.__call__
+    merged = {"number": 60, "state": "closed", "merged_at": "2099-01-01T00:00:00Z", "head": {"ref": "delivery-squad/knowledge"},
+              "body": f"<!-- kc-agent:knowledge ids={ids} -->\nupdate"}
+    monkeypatch.setattr(tpm.squad, "gh", lambda *a, data=None: [merged] if "pulls?state=all" in a[-1] else orig(*a, data=data))
+    with pytest.raises(Skip):
+        tpm.run(ctx)
+    data = json.loads((tmp_path / ".delivery-squad" / "learnings.json").read_text())
+    assert [x["text"] for x in data["pending"]] == ["Staging is dev.example.com"]

@@ -80,6 +80,9 @@ The analyst refined this issue into user stories: the latest comment whose first
 A technical ticket the technical product manager raised (its body starts
 `<!-- kc-agent:tpm key=`) has no user stories: plan from the issue body and its proposed fix,
 and check the plan against what it says the ticket blocks.
+If this issue came back from staging (an earlier PR merged, then a comment starting
+`<!-- kc-agent:deploy-fix -->` or `<!-- kc-agent:staging-fix -->`, or revised user stories), plan ONLY the
+follow-up fix it describes, as a new PR on this issue.
 
 1. Read the issue and all comments: `gh issue view {n} --repo {cfg.issue_repo} --comments`.
 2. Fetch the clones and read the code repositories to understand their current state.
@@ -157,14 +160,17 @@ Build it now, following the latest plan comment (re-read the thread for last not
 
 For EACH code repository the plan changes (call it REPO, with its clone and worktree
 folder from the list below):
-1. `git -C <clone> fetch origin`, find the default branch, then
-   `git -C <clone> worktree add -b agent/issue-{n} <worktrees>/issue-{n} origin/<default-branch>`
-   (if the branch or worktree already exists, reuse it and continue).
+1. `git -C <clone> fetch origin`, find the default branch, and pick the branch: `agent/issue-{n}`, or, if a
+   PR from it was already merged (this is a follow-up fix), the first of `agent/issue-{n}-2`, `-3`, ... with no
+   merged PR. Call it BRANCH. Then
+   `git -C <clone> worktree add -B BRANCH <worktrees>/issue-{n} origin/<default-branch>` (if an open PR's
+   branch or its worktree already exists, reuse it and continue).
 2. Implement that repository's part of the plan in the worktree. Run its build/lint/tests
    and check exit codes.
-3. Commit, then `git -C <worktrees>/issue-{n} push -u origin agent/issue-{n}`.
-4. `gh pr create --repo REPO --head agent/issue-{n}` with a title and a `--body-file`
-   containing `Closes {cfg.issue_repo}#{n}`, a summary, the acceptance criteria it meets,
+3. Commit, then `git -C <worktrees>/issue-{n} push -u origin BRANCH`.
+4. `gh pr create --repo REPO --head BRANCH` with a title and a `--body-file`
+   containing `Part of {cfg.issue_repo}#{n}` (never "Closes": the release manager closes the issue once it is
+   released), a summary, the acceptance criteria it meets,
    links to the sibling PRs if there are several, and exactly what you ran to verify it
    (say plainly what you could not verify). An independent reviewer agent reviews it next.
 5. Immediately after that PR exists, run
@@ -557,12 +563,12 @@ def ensure_labels(cfg: Cfg) -> None:
 
 
 def open_agent_pr(cfg: Cfg, n: int) -> tuple[str, int] | None:
+    """An open PR for issue *n* (agent/issue-N, or a follow-up agent/issue-N-2 ...)."""
     for repo in cfg.code_repos:
-        owner = repo.split("/")[0]
-        head = urllib.parse.quote(f"{owner}:agent/issue-{n}")
-        prs = squad.gh(f"repos/{repo}/pulls?state=open&head={head}") or []
-        if prs:
-            return repo, prs[0]["number"]
+        for pr in squad.gh(f"repos/{repo}/pulls?state=open&per_page=100") or []:
+            m = squad.BRANCH_RE.match((pr.get("head") or {}).get("ref", ""))
+            if m and int(m.group(1)) == n:
+                return repo, pr["number"]
     return None
 
 
