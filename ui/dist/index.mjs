@@ -1304,8 +1304,12 @@ function AboutPage() {
 	const [info, setInfo] = useState(null);
 	const [savingNotify, setSavingNotify] = useState(false);
 	const poll = useRef(null);
+	const loadedVersion = useRef(null);
 	const loadAbout = useCallback(() => {
-		squadApi.about().then(setAbout, (e) => setError(e.message));
+		squadApi.about().then((a) => {
+			if (loadedVersion.current === null) loadedVersion.current = a.version;
+			setAbout(a);
+		}, (e) => setError(e.message));
 	}, []);
 	const stopPolling = () => {
 		if (poll.current !== null) window.clearInterval(poll.current);
@@ -1381,6 +1385,7 @@ function AboutPage() {
 	});
 	if (!about) return /* @__PURE__ */ jsx(ContentSkeleton, { rows: 3 });
 	const running = update?.state === "running";
+	const pageIsOld = update?.state === "updated" && loadedVersion.current !== null && update.installed !== loadedVersion.current;
 	return /* @__PURE__ */ jsxs("div", {
 		className: "dsq-about-stack",
 		children: [/* @__PURE__ */ jsxs("section", {
@@ -1432,7 +1437,7 @@ function AboutPage() {
 					className: "dsq-err",
 					children: checkError
 				}),
-				check && !running && update?.state !== "updated" && (check.error ? /* @__PURE__ */ jsxs("p", {
+				check && !running && !pageIsOld && (check.error ? /* @__PURE__ */ jsxs("p", {
 					className: "dsq-hint dsq-warn",
 					children: ["Couldn't check for a new version: ", check.error]
 				}) : check.update_available ? /* @__PURE__ */ jsxs("div", {
@@ -1464,7 +1469,7 @@ function AboutPage() {
 						")."
 					]
 				})),
-				check?.update_available && !running && update?.state !== "updated" && /* @__PURE__ */ jsxs("p", {
+				check?.update_available && !running && !pageIsOld && /* @__PURE__ */ jsxs("p", {
 					className: "dsq-hint",
 					children: [
 						"Update runs ",
@@ -1490,7 +1495,7 @@ function AboutPage() {
 						"… This page may stop responding for a few seconds while the app restarts."
 					]
 				}),
-				update?.state === "updated" && /* @__PURE__ */ jsxs("div", {
+				pageIsOld && update && /* @__PURE__ */ jsxs("div", {
 					className: "dsq-update-ready",
 					children: [/* @__PURE__ */ jsxs("span", {
 						className: "dsq-ok",
@@ -1524,7 +1529,7 @@ function AboutPage() {
 						onChange: (e) => void toggleNotify(e.target.checked)
 					}), /* @__PURE__ */ jsx("span", { children: "Notify me about new versions" })]
 				}),
-				update && update.state !== "idle" && update.log && /* @__PURE__ */ jsxs("details", {
+				update && (update.state === "failed" || running || pageIsOld) && update.log && /* @__PURE__ */ jsxs("details", {
 					className: "dsq-update-log",
 					open: update.state === "failed",
 					children: [/* @__PURE__ */ jsx("summary", { children: "Update output" }), /* @__PURE__ */ jsx("pre", { children: update.log })]

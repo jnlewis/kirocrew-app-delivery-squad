@@ -33,9 +33,15 @@ export default function AboutPage() {
   const [info, setInfo] = useState<VersionInfo | null>(null)
   const [savingNotify, setSavingNotify] = useState(false)
   const poll = useRef<number | null>(null)
+  // The version this page was loaded with. Kiro Crew reloads the page after an update, so
+  // "Updated, reload" only applies while the page is still older than the installed version.
+  const loadedVersion = useRef<string | null>(null)
 
   const loadAbout = useCallback(() => {
-    squadApi.about().then(setAbout, (e) => setError((e as Error).message))
+    squadApi.about().then((a) => {
+      if (loadedVersion.current === null) loadedVersion.current = a.version
+      setAbout(a)
+    }, (e) => setError((e as Error).message))
   }, [])
 
   const stopPolling = () => {
@@ -117,6 +123,7 @@ export default function AboutPage() {
   if (!about) return <ContentSkeleton rows={3} />
 
   const running = update?.state === 'running'
+  const pageIsOld = update?.state === 'updated' && loadedVersion.current !== null && update.installed !== loadedVersion.current
 
   return (
     <div className="dsq-about-stack">
@@ -144,7 +151,7 @@ export default function AboutPage() {
         </div>
 
         {checkError && <p className="dsq-err">{checkError}</p>}
-        {check && !running && update?.state !== 'updated' && (
+        {check && !running && !pageIsOld && (
           check.error
             ? <p className="dsq-hint dsq-warn">Couldn't check for a new version: {check.error}</p>
             : check.update_available
@@ -158,7 +165,7 @@ export default function AboutPage() {
               )
               : <p className="dsq-hint dsq-ok">You have the latest version ({check.installed}).</p>
         )}
-        {check?.update_available && !running && update?.state !== 'updated' && (
+        {check?.update_available && !running && !pageIsOld && (
           <p className="dsq-hint">
             Update runs <code>kirocrew app update delivery-squad</code>. Delivery Squad restarts, keeps its data and
             settings, and running squads start again on their own.
@@ -169,7 +176,7 @@ export default function AboutPage() {
         {running && (
           <p className="dsq-hint dsq-update-running"><RotateCw size={12} className="dsq-spin" /> Updating from {update?.from} to {update?.to}… This page may stop responding for a few seconds while the app restarts.</p>
         )}
-        {update?.state === 'updated' && (
+        {pageIsOld && update && (
           <div className="dsq-update-ready">
             <span className="dsq-ok"><strong>Updated to {update.installed}.</strong> Reload to load the new version's page.</span>
             <Btn primary onClick={() => window.location.reload()}><RotateCw size={13} /> Reload</Btn>
@@ -185,7 +192,7 @@ export default function AboutPage() {
             <span>Notify me about new versions</span>
           </label>
         )}
-        {update && update.state !== 'idle' && update.log && (
+        {update && (update.state === 'failed' || running || pageIsOld) && update.log && (
           <details className="dsq-update-log" open={update.state === 'failed'}>
             <summary>Update output</summary>
             <pre>{update.log}</pre>
